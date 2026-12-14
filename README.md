@@ -230,24 +230,17 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r6.
 - 前端：二维码弹窗增加「下载 .conf」按钮（`data:` URL，浏览器直接保存）
 - 前端：`poll.add(..., 15)` 每 15 秒自动刷新状态与客户端列表，握手/流量/在线状态实时更新
 
-
-
-- 修复：`rpc.declare` 的 `expect` 参数会只保留指定字段，`status` 声明了 `expect: { peers: [] }` 导致前端拿到的是数组而不是完整状态对象，表现为“服务器状态显示未启用、客户端列表为空”
-- 改进：服务器状态行改为动态节点，保存/刷新时同步更新，不再需要整页刷新
-- 改进：状态获取失败时弹出错误通知，便于定位
-
 ### 1.0.0-r4（旁路由上网修复）
 
 - 问题：客户端能连上但无法上网。原因是设备作旁路由时，客户端流量源地址为 `10.8.0.x`，直接发往上游网关（`192.168.5.1`），上游无回程路由
 - 修复：勾选 NAT 时，额外生成 `/etc/nftables.d/90-wgmanager.nft`，在 postrouting 对隧道网段做 masquerade（`oifname != wg0`），覆盖旁路由与普通路由两种场景；取消 NAT 或停用服务时自动删除该文件
 - 验证：`nft list ruleset` 可见 `chain wgmanager_snat` 与 masquerade 规则
 
-### 实测记录（2026-12-14，CMCC XR30 NAND）
+### 1.0.0-r3（前端修复）
 
-- 服务器：`wg0` 建立，`10.8.0.1/24`，UDP 51820 监听，nft 放行规则与 `wgmanager` 区域生效
-- 客户端：3 个客户端密钥与内核 peer 一致（私钥推导公钥比对通过），地址 10.8.0.2–4 无冲突
-- 握手：`diag2` 客户端实际连入，`latest handshake: 48 seconds ago`，`transfer: 7.52 KiB received, 2.23 KiB sent`，数据面正常
-- 环境注意：设备 WAN 未获取 IPv4，外网访问需在上级路由把 UDP 51820 转发到本机
+- 修复：`rpc.declare` 的 `expect` 参数会只保留指定字段，`status` 声明了 `expect: { peers: [] }` 导致前端拿到的是数组而不是完整状态对象，表现为“服务器状态显示未启用、客户端列表为空”
+- 改进：服务器状态行改为动态节点，保存/刷新时同步更新，不再需要整页刷新
+- 改进：状态获取失败时弹出错误通知，便于定位
 
 ### 1.0.0-r2（设备实测通过）
 
@@ -256,4 +249,11 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r6.
 - 改进：未填写公网地址且 WAN 无 IPv4 时，Endpoint 回退到 LAN IP，便于内网先验证
 - 实测通过的方法：`status`、`get_config`、`save_server`、`add_client`、`del_client`、`toggle_client`、`export_client`
 - 实测结果：`wg0` 正常建立、UDP 51820 监听、peer 正确下发、启停与导出正常
+
+### 实测记录（2026-12-14，CMCC XR30 NAND）
+
+- 服务器：`wg0` 建立，`10.8.0.1/24`，UDP 51820 监听，nft 放行规则与 `wgmanager` 区域生效
+- 客户端：3 个客户端密钥与内核 peer 一致（私钥推导公钥比对通过），地址 10.8.0.2–4 无冲突
+- 握手：`diag2` 客户端实际连入，`latest handshake: 48 seconds ago`，`transfer: 7.52 KiB received, 2.23 KiB sent`，数据面正常
+- 环境注意：设备 WAN 未获取 IPv4，外网访问需在上级路由把 UDP 51820 转发到本机
 
