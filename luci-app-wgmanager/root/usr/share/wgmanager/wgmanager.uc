@@ -315,31 +315,47 @@ function subnet_of(cidr) {
 	return m[1] + '/' + p[1];
 }
 
-function snat_sync(ifname, subnet, subnet6, enable) {
+// 按实例生成 nftables 片段：NAT（隧道网段出非 wg 接口）与客户端隔离
+function snat_sync(ifname, subnet, subnet6, enable, isolate) {
 	const path = '/etc/nftables.d/90-wgmanager-' + ifname + '.nft';
 	if (ifname == WG_IFACE) {
 		try {
 			fs.unlink('/etc/nftables.d/90-wgmanager.nft');
 		} catch (e) {}
 	}
+	let body = '';
 	if (enable && (length(subnet) || length(subnet6))) {
 		let rules = '';
 		if (length(subnet))
 			rules += '\tip saddr ' + subnet + ' oifname != "' + ifname + '" masquerade comment "wgmanager: NAT tunnel subnet"\n';
 		if (length(subnet6))
 			rules += '\tip6 saddr ' + subnet6 + ' oifname != "' + ifname + '" masquerade comment "wgmanager: NAT tunnel subnet v6"\n';
-		run('mkdir -p /etc/nftables.d');
-		fs.writefile(path,
-			'chain wgmanager_snat_' + ifname + ' {\n' +
+		body += 'chain wgmanager_snat_' + ifname + ' {\n' +
 			'\ttype nat hook postrouting priority srcnat; policy accept;\n' +
 			rules +
-			'}\n');
+			'}\n';
+	}
+	if (isolate) {
+		body += 'chain wgmanager_isolate_' + ifname + ' {\n' +
+			'\ttype filter hook forward priority filter - 1; policy accept;\n' +
+			'\tiifname "' + ifname + '" oifname "' + ifname + '" ct state established,related accept\n' +
+			'\tiifname "' + ifname + '" oifname "' + ifname + '" drop comment "wgmanager: client isolation"\n' +
+			'}\n';
+	}
+	if (length(body)) {
+		run('mkdir -p /etc/nftables.d');
+		fs.writefile(path, body);
 	}
 	else {
 		try {
 			fs.unlink(path);
 		} catch (e) {}
 	}
+	// fw4 reload 不会回收已从 include 移除的链，这里显式删除
+	if (index(body, 'wgmanager_snat_' + ifname) < 0)
+		run('nft delete chain inet fw4 wgmanager_snat_' + ifname);
+	if (index(body, 'wgmanager_isolate_' + ifname) < 0)
+		run('nft delete chain inet fw4 wgmanager_isolate_' + ifname);
 }
 
 function build_client_conf(c, iface_name, pub) {
@@ -477,12 +493,14 @@ function rpc_get_config(args) {
 		dns: ms.dns ? ms.dns : '1.1.1.1',
 		endpoint: ms.endpoint ? ms.endpoint : '',
 		nat: ms.nat == '1',
+		allow_router: ms.allow_router == '1',
+		isolate_clients: ms.isolate_clients == '1',
 		mtu: mtu,
 		enabled: iface != null && iface.sec.disabled != '1'
 	};
 }
 
-function apply_firewall(c, name, enabled, port) {
+function apply_firewall(c, name, enabled, port, allow_router) {
 	let rule = 'wgmanager_rule_' + name;
 	let zone = 'wgmanager_zone_' + name;
 	let zname = 'wgmanager_' + name;
@@ -499,7 +517,7 @@ function apply_firewall(c, name, enabled, port) {
 
 		c.set(FW, zone, 'zone');
 		c.set(FW, zone, 'name', zname);
-		c.set(FW, zone, 'input', 'ACCEPT');
+		c.set(FW, zone, 'input', allow_router ? 'ACCEPT' : 'REJECT');
 		c.set(FW, zone, 'output', 'ACCEPT');
 		c.set(FW, zone, 'forward', 'ACCEPT');
 		// NAT 由 /etc/nftables.d 的自定义链按隧道网段处理；
@@ -574,6 +592,8 @@ function rpc_save_server(args) {
 		fail('MTU 需在 576-1500 之间');
 	let enabled = d.enabled == true || d.enabled == 1 || d.enabled == '1';
 	let nat = d.nat == true || d.nat == 1 || d.nat == '1';
+	let allow_router = d.allow_router == true || d.allow_router == 1 || d.allow_router == '1';
+	let isolate = d.isolate_clients == true || d.isolate_clients == 1 || d.isolate_clients == '1';
 
 	let want = d.iface != null ? trim('' + d.iface) : '';
 	if (length(want) && !valid_iface_name(want))
@@ -610,7 +630,7 @@ function rpc_save_server(args) {
 	else
 		c.set(NET, name, 'disabled', '1');
 
-	snat_sync(name, subnet_of(addr), subnet6_of(addr6), enabled && nat);
+	snat_sync(name, subnet_of(addr), subnet6_of(addr6), enabled && nat, enabled && isolate);
 
 	let m = meta_server(c, name);
 	let msid = m != null ? m.name : (name == WG_IFACE ? 'server' : 'server_' + name);
@@ -619,8 +639,10 @@ function rpc_save_server(args) {
 	c.set(META, msid, 'dns', dns);
 	c.set(META, msid, 'endpoint', endpoint);
 	c.set(META, msid, 'nat', nat ? '1' : '0');
+	c.set(META, msid, 'allow_router', allow_router ? '1' : '0');
+	c.set(META, msid, 'isolate_clients', isolate ? '1' : '0');
 
-	apply_firewall(c, name, enabled, port);
+	apply_firewall(c, name, enabled, port, allow_router);
 
 	c.commit(NET);
 	c.commit(META);
@@ -1007,7 +1029,9 @@ function rpc_export_backup(args) {
 				disabled: iface.sec.disabled == '1',
 				dns: ms.dns ? ms.dns : '',
 				endpoint: ms.endpoint ? ms.endpoint : '',
-				nat: ms.nat == '1'
+				nat: ms.nat == '1',
+				allow_router: ms.allow_router == '1',
+				isolate_clients: ms.isolate_clients == '1'
 			},
 			clients: clients
 		}
@@ -1077,6 +1101,8 @@ function rpc_import_backup(args) {
 		fail('备份中的 MTU 无效');
 	let enabled = !(sv.disabled == true || sv.disabled == '1' || sv.disabled == 1);
 	let nat = sv.nat == true || sv.nat == '1' || sv.nat == 1;
+	let allow_router = sv.allow_router == true || sv.allow_router == '1' || sv.allow_router == 1;
+	let isolate = sv.isolate_clients == true || sv.isolate_clients == '1' || sv.isolate_clients == 1;
 	let dns = sv.dns != null ? trim('' + sv.dns) : '';
 	let endpoint = sv.endpoint != null ? trim('' + sv.endpoint) : '';
 
@@ -1112,6 +1138,8 @@ function rpc_import_backup(args) {
 	c.set(META, msid, 'dns', dns);
 	c.set(META, msid, 'endpoint', endpoint);
 	c.set(META, msid, 'nat', nat ? '1' : '0');
+	c.set(META, msid, 'allow_router', allow_router ? '1' : '0');
+	c.set(META, msid, 'isolate_clients', isolate ? '1' : '0');
 
 	let clients = type(bk.clients) == 'array' ? bk.clients : [];
 	let count = 0;
@@ -1190,8 +1218,8 @@ function rpc_import_backup(args) {
 		count++;
 	}
 
-	apply_firewall(c, name, enabled, port);
-	snat_sync(name, subnet_of(addr), subnet6_of(addr6b), enabled && nat);
+	apply_firewall(c, name, enabled, port, allow_router);
+	snat_sync(name, subnet_of(addr), subnet6_of(addr6b), enabled && nat, enabled && isolate);
 
 	c.commit(NET);
 	c.commit(META);
@@ -1325,7 +1353,7 @@ function rpc_delete_instance(args) {
 	c.commit(META);
 	c.commit(FW);
 
-	snat_sync(name, '', '', false);
+	snat_sync(name, '', '', false, false);
 
 	run('ifdown ' + name);
 	run('/etc/init.d/network reload');
@@ -1370,7 +1398,7 @@ function peer_exists_anywhere(c, pub) {
 	return false;
 }
 
-function check_firewall(c, iface, enabled, port, out) {
+function check_firewall(c, iface, enabled, port, allow_router, out) {
 	let name = iface.name;
 	let zone = fw_section(c, 'wgmanager_zone_' + name);
 	let rule = fw_section(c, 'wgmanager_rule_' + name);
@@ -1396,6 +1424,13 @@ function check_firewall(c, iface, enabled, port, out) {
 			push(out, issue('error', 'fw_zone_forward', 'firewall', '', '区域 forward 不是 ACCEPT，客户端互通会被拦截', 'firewall'));
 		if (zone.masq == '1')
 			push(out, issue('warn', 'fw_zone_masq', 'firewall', '', '区域开启了 masq，站点互访会被 SNAT 成隧道地址', 'firewall'));
+		let want_input = allow_router ? 'ACCEPT' : 'REJECT';
+		if (zone.input != want_input) {
+			let d = (!allow_router && zone.input == 'ACCEPT')
+				? '区域 input 为 ACCEPT，VPN 客户端可访问路由器服务'
+				: '区域 input 为 ' + (zone.input ? zone.input : '(空)') + '，与「允许访问路由器」设置不一致';
+			push(out, issue('warn', 'fw_zone_input', 'firewall', '', d, 'firewall'));
+		}
 		let hit = false;
 		for (let n in as_list(zone.network)) {
 			if (n == name)
@@ -1416,27 +1451,44 @@ function check_firewall(c, iface, enabled, port, out) {
 	}
 }
 
-function check_snat(c, iface, enabled, out) {
+function check_nft(c, iface, enabled, out) {
 	let name = iface.name;
 	let m = meta_server(c, name);
-	let nat = m != null && m.sec.nat == '1';
-	let path = '/etc/nftables.d/90-wgmanager-' + name + '.nft';
-	let text = read_text(path);
+	let nat = enabled && m != null && m.sec.nat == '1';
+	let isolate = enabled && m != null && m.sec.isolate_clients == '1';
 	let want4 = subnet_of(iface_v4(iface));
 	let want6 = subnet6_of(iface_v6(iface));
-	if (enabled && nat && (length(want4) || length(want6))) {
-		if (text == null) {
-			push(out, issue('error', 'snat_missing', 'server', '', 'NAT 已开启但缺少 ' + path, 'snat'));
-			return;
+	let want_nat = nat && (length(want4) || length(want6));
+	let path = '/etc/nftables.d/90-wgmanager-' + name + '.nft';
+	let text = read_text(path);
+	let snat_chain = 'wgmanager_snat_' + name;
+	let iso_chain = 'wgmanager_isolate_' + name;
+	if (!want_nat && !isolate) {
+		if (text != null)
+			push(out, issue('warn', 'nft_stale', 'server', '', 'NAT 与客户端隔离均已关闭或服务停用，但仍存在 ' + path, 'snat'));
+		return;
+	}
+	if (text == null) {
+		push(out, issue('error', 'nft_missing', 'server', '', '缺少 ' + path, 'snat'));
+		return;
+	}
+	if (want_nat) {
+		if (index(text, snat_chain) < 0)
+			push(out, issue('error', 'snat_missing', 'server', '', 'NAT 已开启但规则文件中缺少 ' + snat_chain, 'snat'));
+		else {
+			if (length(want4) && index(text, want4) < 0)
+				push(out, issue('warn', 'snat_subnet4', 'server', '', 'NAT 规则中的 IPv4 网段与当前隧道地址不一致', 'snat'));
+			if (length(want6) && index(text, want6) < 0)
+				push(out, issue('warn', 'snat_subnet6', 'server', '', 'NAT 规则中的 IPv6 网段与当前隧道地址不一致', 'snat'));
 		}
-		if (length(want4) && index(text, want4) < 0)
-			push(out, issue('warn', 'snat_subnet4', 'server', '', 'NAT 规则中的 IPv4 网段与当前隧道地址不一致', 'snat'));
-		if (length(want6) && index(text, want6) < 0)
-			push(out, issue('warn', 'snat_subnet6', 'server', '', 'NAT 规则中的 IPv6 网段与当前隧道地址不一致', 'snat'));
 	}
-	else if (text != null) {
-		push(out, issue('warn', 'snat_stale', 'server', '', 'NAT 已关闭或服务停用，但仍存在 ' + path, 'snat'));
+	else if (index(text, snat_chain) >= 0) {
+		push(out, issue('warn', 'snat_stale', 'server', '', 'NAT 已关闭，但规则文件中仍有 ' + snat_chain, 'snat'));
 	}
+	if (isolate && index(text, iso_chain) < 0)
+		push(out, issue('warn', 'isolate_missing', 'server', '', '客户端隔离已开启，但规则文件中缺少 ' + iso_chain, 'snat'));
+	if (!isolate && index(text, iso_chain) >= 0)
+		push(out, issue('warn', 'isolate_stale', 'server', '', '客户端隔离已关闭，但规则文件中仍有 ' + iso_chain, 'snat'));
 }
 
 function check_runtime(c, iface, enabled, port, out) {
@@ -1468,10 +1520,11 @@ function check_runtime(c, iface, enabled, port, out) {
 	}
 }
 
-function check_clients(c, iface, out) {
+function check_clients(c, iface, allow_router, out) {
 	let name = iface.name;
 	let now = now_ts();
 	let tunnel4 = iface_v4(iface);
+	let tun4_only = ip_only(tunnel4);
 	let seen = {};
 	for (let p in peers_of(c, name)) {
 		let pub = p.sec.public_key ? p.sec.public_key : '';
@@ -1491,6 +1544,8 @@ function check_clients(c, iface, out) {
 			let exp = client_expires(s.sec);
 			if (exp > 0 && exp <= now && p.sec.disabled != '1')
 				push(out, issue('warn', 'expired_enabled', 'client', pname, '客户端已到期但仍处于启用状态', 'expire'));
+			if (!allow_router && length(tun4_only) && ip_only(s.sec.client_dns ? s.sec.client_dns : '') == tun4_only)
+				push(out, issue('warn', 'dns_blocked_client', 'client', pname, '客户端 DNS 指向 ' + tun4_only + '，但未允许访问路由器', ''));
 		}
 		if (!length(hosts.host4)) {
 			push(out, issue('error', 'peer_no_addr', 'client', pname, 'peer 没有可识别的 IPv4 隧道地址（/32）', ''));
@@ -1539,10 +1594,16 @@ function collect_issues(c, iface) {
 	}
 	let enabled = iface.sec.disabled != '1';
 	let port = iface.sec.listen_port ? iface.sec.listen_port : DEFAULT_PORT;
-	check_firewall(c, iface, enabled, port, out);
-	check_snat(c, iface, enabled, out);
+	let m = meta_server(c, iface.name);
+	let allow_router = m != null && m.sec.allow_router == '1';
+	check_firewall(c, iface, enabled, port, allow_router, out);
+	check_nft(c, iface, enabled, out);
 	check_runtime(c, iface, enabled, port, out);
-	check_clients(c, iface, out);
+	check_clients(c, iface, allow_router, out);
+	// DNS 指向路由器隧道地址但未允许访问路由器，客户端会解析失败
+	let tun4 = ip_only(iface_v4(iface));
+	if (!allow_router && length(tun4) && m != null && ip_only(m.sec.dns ? m.sec.dns : '') == tun4)
+		push(out, issue('warn', 'dns_router_blocked', 'server', '', 'DNS 指向 ' + tun4 + '，但未允许客户端访问路由器，域名解析会失败', ''));
 	return out;
 }
 
@@ -1563,12 +1624,14 @@ function rpc_repair_config(args) {
 	let port = iface.sec.listen_port ? iface.sec.listen_port : DEFAULT_PORT;
 	let m = meta_server(c, name);
 	let nat = m != null && m.sec.nat == '1';
+	let allow_router = m != null && m.sec.allow_router == '1';
+	let isolate = m != null && m.sec.isolate_clients == '1';
 	let fixed = [];
 
-	apply_firewall(c, name, enabled, port);
+	apply_firewall(c, name, enabled, port, allow_router);
 	push(fixed, '防火墙区域与转发规则');
-	snat_sync(name, subnet_of(iface_v4(iface)), subnet6_of(iface_v6(iface)), enabled && nat);
-	push(fixed, 'NAT 规则');
+	snat_sync(name, subnet_of(iface_v4(iface)), subnet6_of(iface_v6(iface)), enabled && nat, enabled && isolate);
+	push(fixed, 'NAT 与隔离规则');
 
 	let now = now_ts();
 	for (let p in peers_of(c, name)) {

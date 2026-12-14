@@ -153,6 +153,10 @@ return view.extend({
 		var inMtu = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.mtu || '', placeholder: T('留空为默认', 'Empty for default') });
 		var inNat = E('input', { type: 'checkbox' });
 		inNat.checked = !!cfg.nat;
+		var inRouter = E('input', { type: 'checkbox' });
+		inRouter.checked = !!cfg.allow_router;
+		var inIsolate = E('input', { type: 'checkbox' });
+		inIsolate.checked = !!cfg.isolate_clients;
 
 		function applyConfig(c) {
 			c = c || {};
@@ -164,6 +168,8 @@ return view.extend({
 			inEndpoint.value = c.endpoint || '';
 			inMtu.value = c.mtu || '';
 			inNat.checked = !!c.nat;
+			inRouter.checked = !!c.allow_router;
+			inIsolate.checked = !!c.isolate_clients;
 		}
 
 		var inIface = E('select', { 'class': 'cbi-input-select' });
@@ -173,8 +179,8 @@ return view.extend({
 				inIface.removeChild(inIface.firstChild);
 			(list || []).forEach(function(it) {
 				var label = EN
-					? it.name + ' (' + (it.address || 'not set') + ', ' + (it.peers || 0) + ' client(s))'
-					: it.name + '（' + (it.address || '未设置') + '，' + (it.peers || 0) + ' 个客户端）';
+					? it.name + ' (' + (it.address || 'not set') + ')'
+					: it.name + '（' + (it.address || '未设置') + '）';
 				inIface.appendChild(E('option', { 'value': it.name }, [ label ]));
 			});
 			if (currentIface)
@@ -223,7 +229,9 @@ return view.extend({
 				dns: inDns.value,
 				endpoint: inEndpoint.value,
 				mtu: inMtu.value,
-				nat: inNat.checked
+				nat: inNat.checked,
+				allow_router: inRouter.checked,
+				isolate_clients: inIsolate.checked
 			};
 			return callSave(payload).then(function(res) {
 				if (!res || res.ok === false) {
@@ -480,7 +488,9 @@ return view.extend({
 								dns: '',
 								endpoint: '',
 								mtu: '',
-								nat: false
+								nat: false,
+								allow_router: false,
+								isolate_clients: false
 							}).then(function(sv) {
 								if (!sv || sv.ok === false)
 									notify((sv && sv.error) || T('实例已创建，但应用防火墙失败', 'Instance created, but applying firewall rules failed'), 'warning');
@@ -534,9 +544,14 @@ return view.extend({
 
 		function peerRow(p) {
 			var online = isOnline(p);
+			var addr = addrText(p);
 			return E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td' }, [ p.name || '-' ]),
-				E('td', { 'class': 'td', 'style': 'white-space:pre-line;word-break:break-all' }, [ addrText(p) ]),
+				E('td', { 'class': 'td' }, [
+					E('div', {}, [ p.name || '-' ]),
+					addr != '-'
+						? E('div', { 'style': 'margin-top:2px;font-size:12px;color:#666;white-space:pre-line;word-break:break-all' }, [ addr ])
+						: ''
+				]),
 				E('td', { 'class': 'td', 'style': 'font-size:12px;word-break:break-all;white-space:pre-line' }, [
 					(p.client_allowed_ips || '0.0.0.0/0').split(',').map(function(s) { return s.trim(); }).join('\n'),
 					p.remote_subnets
@@ -609,7 +624,7 @@ return view.extend({
 				tbody.removeChild(tbody.firstChild);
 			if (!peers || !peers.length) {
 				tbody.appendChild(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td', 'colspan': 7, 'style': 'text-align:center;color:#888' }, [ T('暂无客户端，点击上方"添加客户端"创建', 'No clients yet. Use the "Add client" field above.') ])
+					E('td', { 'class': 'td', 'colspan': 6, 'style': 'text-align:center;color:#888' }, [ T('暂无客户端，点击上方"添加客户端"创建', 'No clients yet. Use the "Add client" field above.') ])
 				]));
 				return;
 			}
@@ -635,7 +650,6 @@ return view.extend({
 			E('thead', {}, [
 				E('tr', { 'class': 'tr table-titles' }, [
 					E('th', { 'class': 'th' }, [ T('名称', 'Name') ]),
-					E('th', { 'class': 'th' }, [ T('地址', 'Address') ]),
 					E('th', { 'class': 'th' }, [ T('分流', 'Split tunnel') ]),
 					E('th', { 'class': 'th' }, [ T('状态', 'Status') ]),
 					E('th', { 'class': 'th' }, [ T('最近握手', 'Last handshake') ]),
@@ -647,14 +661,22 @@ return view.extend({
 		]);
 
 		var statusNode = E('span', {});
+		var serverPub = '';
+
+		function shortKey(k) {
+			if (!k || k == '-')
+				return '-';
+			return k.length > 10 ? k.substr(0, 10) + '...' : k;
+		}
+
 		var pubNode = E('code', { 'style': 'font-size:12px;word-break:break-all' }, [ '-' ]);
 		var pubCopy = E('button', {
 			'class': 'btn cbi-button', 'style': 'margin-left:8px',
 			'click': function() {
-				if (pubNode.textContent == '-')
+				if (!serverPub)
 					notify(T('尚未生成服务端密钥', 'Server key not generated yet'), 'warning');
 				else
-					copyText(pubNode.textContent);
+					copyText(serverPub);
 			}
 		}, [ T('复制', 'Copy') ]);
 
@@ -747,8 +769,10 @@ return view.extend({
 			var text = T('未配置', 'Not configured');
 			if (s && s.exists)
 				text = s.running ? T('运行中', 'Running') : (s.enabled ? T('已启用但未运行', 'Enabled but not running') : T('未启用', 'Disabled'));
-			statusNode.textContent = T('服务器当前状态：', 'Server status: ') + text;
-			pubNode.textContent = s && s.server_pubkey ? s.server_pubkey : '-';
+			statusNode.textContent = T('当前状态：', 'Status: ') + text;
+			serverPub = s && s.server_pubkey ? s.server_pubkey : '';
+			pubNode.textContent = shortKey(serverPub);
+			pubNode.title = serverPub;
 		}
 
 		self.refresh = function() {
@@ -796,6 +820,8 @@ return view.extend({
 				row(T('公网地址', 'Public endpoint'), inEndpoint, T('客户端连接使用的 IPv4/IPv6 或 DDNS 域名；IPv6 会自动加方括号；留空则自动取 WAN 地址', 'IPv4/IPv6 or DDNS host used by clients; IPv6 is bracketed automatically; leave empty to use the WAN address')),
 				row('MTU', inMtu, T('可选，留空使用默认值', 'Optional, leave empty for the default')),
 				row(T('开启 NAT', 'Enable NAT'), inNat, T('允许客户端通过本机访问互联网（masquerade）', 'Let clients reach the Internet through this router (masquerade)')),
+				row(T('允许访问路由器', 'Allow router access'), inRouter, T('默认关闭。开启后客户端可访问路由器自身的服务（LuCI、SSH 等）；若把路由器隧道地址当作客户端 DNS，也需要开启', 'Off by default. When on, clients can reach services on this router (LuCI, SSH, etc.); also required if clients use the tunnel address as DNS')),
+				row(T('客户端隔离', 'Client isolation'), inIsolate, T('默认关闭。开启后客户端之间（含彼此声明的对端网段）不能互访；已建立的连接仍会放行', 'Off by default. When on, clients cannot reach each other (including subnets declared by other clients); established connections are kept')),
 				E('div', { 'class': 'cbi-page-actions' }, [
 					E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': save }, [ T('保存并应用', 'Save & Apply') ]),
 					E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': doBackup }, [ T('备份配置', 'Backup config') ]),

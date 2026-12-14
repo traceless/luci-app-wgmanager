@@ -2,9 +2,9 @@
 
 类似 wg-easy 的 WireGuard 服务端管理插件，原生 LuCI 实现，零额外常驻进程。
 
-- 版本：1.0.0-r22
+- 版本：1.0.0-r25
 - 源码目录：`luci-app-wgmanager/`
-- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r22.apk`（约 20KB）
+- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r25.apk`（约 20KB）
 - 菜单入口：网络 → WireGuard Manager
 - 界面语言：简体中文 / English（跟随 LuCI 系统语言，不做繁体）
 - 许可证：Apache-2.0
@@ -60,7 +60,9 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 公网地址 | 客户端 Endpoint 使用，可填 IPv4、IPv6 或 DDNS 域名；IPv6 自动加方括号；留空取 WAN 的 IPv4，没有则取 WAN 的 IPv6 |
 | MTU | 可选，576–1500 |
 | NAT | 开启后客户端可经本机访问互联网（对隧道网段做 masquerade，仅作用于出非 wg 接口的流量） |
-| 服务端公钥 | 状态区展示，支持一键复制 |
+| 允许访问路由器 | 默认关闭。关闭时 zone `input` 为 `REJECT`，客户端不能访问 LuCI/SSH 等路由器服务；把隧道地址当客户端 DNS 时需开启 |
+| 客户端隔离 | 默认关闭。开启后生成 `wgmanager_isolate_<实例>` 链阻断客户端互访（含彼此声明的对端网段），已建立的连接保留 |
+| 服务端公钥 | 状态区只显示前 10 个字符（悬停看完整值），「复制」复制完整公钥 |
 | 配置备份 / 恢复 | 按实例导出服务器与全部客户端（含私钥）为一份 JSON，可一键恢复到当前实例 |
 | 配置自检 / 一键修复 | 页面加载时检查接口运行态、防火墙段、NAT 规则、路由与客户端元数据；发现问题在顶部提示，托管项可一键修复，共用项只报差异 |
 
@@ -150,7 +152,7 @@ config client 'c_xxxxxxxx'
 
 `server` 段用 `interface` 字段关联具体接口，`client` 段的 `interface` 字段用于区分实例；r12 及更早写入的客户端没有该字段，按任意实例通配（公钥本身唯一）。
 
-防火墙按实例生成独立段名：`wgmanager_rule_<实例>`、`wgmanager_zone_<实例>`（zone 名 `wgmanager_<实例>`，不启用 `masq`）、`wgmanager_fwd_wan_<实例>`、`wgmanager_fwd_lan_<实例>`、`wgmanager_fwd_lan2wg_<实例>`（LAN→wg，启用时总是创建，供 site-to-site 使用）；NAT 规则写入 `/etc/nftables.d/90-wgmanager-<实例>.nft`，链名 `wgmanager_snat_<实例>`，只对隧道网段出非 wg 接口的流量做 masquerade（r21 起不再用 zone masq，避免站点互访被 SNAT）。旧版固定段名（`wgmanager_rule` 等）与旧 SNAT 文件在首次保存 `wg0` 时自动清理。
+防火墙按实例生成独立段名：`wgmanager_rule_<实例>`、`wgmanager_zone_<实例>`（zone 名 `wgmanager_<实例>`，`input` 由「允许访问路由器」决定 ACCEPT/REJECT，不启用 `masq`）、`wgmanager_fwd_wan_<实例>`、`wgmanager_fwd_lan_<实例>`、`wgmanager_fwd_lan2wg_<实例>`（LAN→wg，启用时总是创建，供 site-to-site 使用）；NAT 与客户端隔离写入 `/etc/nftables.d/90-wgmanager-<实例>.nft`，链名分别为 `wgmanager_snat_<实例>` 与 `wgmanager_isolate_<实例>`（只对隧道网段出非 wg 接口的流量做 masquerade；隔离链先放行已建立连接再 drop 同实例转发）。旧版固定段名（`wgmanager_rule` 等）与旧 SNAT 文件在首次保存 `wg0` 时自动清理。
 
 私钥只存在服务器端配置里，用于重新导出客户端配置；文件权限为 root 只读。
 
@@ -195,8 +197,8 @@ ubus -v list luci.wgmanager
 方式二：单独安装 apk
 
 ```sh
-scp luci-app-wgmanager-1.0.0-r22.apk root@<设备IP>:/tmp/
-ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r22.apk'
+scp luci-app-wgmanager-1.0.0-r25.apk root@<设备IP>:/tmp/
+ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r25.apk'
 ```
 
 使用流程：
@@ -217,6 +219,7 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r22
 - site-to-site 只负责服务端这一侧：客户端侧路由器需自行开启转发并在其 WireGuard 接口放行对应网段；同一实例内不同客户端声明的对端网段不能重叠，也不能与本机隧道网段或 LAN 网段重叠（保存时已做校验）
 - 手动修改 `/etc/config` 或 LuCI 其他页面不会被实时同步：自检在页面加载、保存、切换实例时执行，改动后点「配置自检」或保存一次即可发现差异
 - 孤儿元数据（peer 已删除但私钥记录残留）只提示、不自动删除，需人工确认后清理
+- 「允许访问路由器」关闭时，VPN 内无法访问 LuCI/SSH 等路由器服务；若把路由器隧道地址作为客户端 DNS，需要开启该开关，否则解析会失败（自检会提示）
 - 无流量曲线，仅显示累计收发字节
 - 公网地址需手动填写；DDNS 场景需自己保持域名解析更新
 - 界面为简/英双语，按 LuCI 系统语言切换；系统语言为繁体时显示简体
@@ -257,6 +260,25 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r22
 - 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
 
 ## 十、变更记录
+
+### 1.0.0-r25（安全加固：路由器访问控制与客户端隔离）
+
+- 新增服务器开关「允许访问路由器」（`allow_router`，默认关）：关闭时 `wgmanager_<实例>` zone 的 `input` 写 `REJECT`，VPN 客户端无法访问 LuCI、SSH 等路由器服务；开启后为 `ACCEPT`。客户端 DNS 指向隧道地址而开关关闭时，`check_config` 报 `dns_router_blocked`
+- 新增服务器开关「客户端隔离」（`isolate_clients`，默认关，保持既有互通行为）：开启后在 nft 文件生成 `wgmanager_isolate_<实例>` 基础链（`forward` 优先级 `filter - 1`），先放行 `ct state established,related`，再 `drop` 该实例内部的转发，客户端之间及彼此声明的对端网段不可互访
+- `90-wgmanager-<实例>.nft` 改为同时承载 NAT 与隔离两个链；关闭时显式 `nft delete chain` 回收（fw4 reload 不会清理已从 include 移除的链）
+- ACL：`export_client` / `export_backup` 从读权限移到写权限，只读用户不再能导出客户端与服务端私钥
+- 备份/恢复包含 `allow_router` 与 `isolate_clients`；`check_config` 增加 zone `input` 策略、两个 nft 链存在性、DNS 指向被阻断的检查。旧备份缺少这两个字段时按“关闭”处理（恢复后 `input` 为 `REJECT`）
+- 实测（同设备）：开启隔离后 `nft list chain inet fw4 wgmanager_isolate_wg0` 出现 `drop` 规则，关闭后链被删除；`allow_router=false` 时 `uci get firewall.wgmanager_zone_wg0.input` 为 `REJECT`；手工改回 `ACCEPT` 后自检报 `fw_zone_input`，一键修复归零
+
+### 1.0.0-r24（文案与实例选择框精简）
+
+- 状态行「服务器当前状态：」改为「当前状态：」
+- 实例选择框只显示实例名与隧道地址，不再附带客户端数量
+
+### 1.0.0-r23（列表与公钥展示调整）
+
+- 客户端列表去掉「地址」列，隧道地址（含 IPv6）以小字显示在「名称」下方，表格由 7 列减为 6 列
+- 服务端公钥在状态区只显示前 10 个字符 + `...`，`title` 保留完整值以便悬停查看；「复制」按钮复制的仍是完整公钥
 
 ### 1.0.0-r22（配置自检与 peer 优先）
 
@@ -457,4 +479,11 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r22
 - 手工新增 peer（`wg genkey` 生成公钥）：报 `peer_unmanaged`；修复后生成元数据（无私有钥）并复查为空
 - peer 优先验证：把 peer 地址改成 `10.8.0.9/32` 后，`status` 与 `export_client` 的 `Address` 立即变为 `10.8.0.9`，`check_config` 报元数据差异，修复后元数据同步为 `10.8.0.9`
 - 单测：`tests/test_lib.uc` 98 项全部通过
+
+### 安全加固实测（r25，同设备）
+
+- 开启客户端隔离：`/etc/nftables.d/90-wgmanager-wg0.nft` 同时含 `wgmanager_snat_wg0` 与 `wgmanager_isolate_wg0`；`nft list chain inet fw4 wgmanager_isolate_wg0` 可见 `drop` 规则
+- 关闭隔离：文件只剩 NAT 链，`nft list chain inet fw4 wgmanager_isolate_wg0` 返回 `No such file or directory`（显式回收生效）
+- `allow_router=false`：`uci get firewall.wgmanager_zone_wg0.input` 为 `REJECT`；手工改回 `ACCEPT` 后自检报 `fw_zone_input`，一键修复恢复 `REJECT`，自检归零
+- ACL 调整后 `ubus call luci.wgmanager check_config` 仍正常（root 身份），导出类方法移入写权限组
 
