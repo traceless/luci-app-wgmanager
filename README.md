@@ -2,9 +2,9 @@
 
 类似 wg-easy 的 WireGuard 服务端管理插件，原生 LuCI 实现，零额外常驻进程。
 
-- 版本：1.0.0-r10
+- 版本：1.0.0-r12
 - 源码目录：`luci-app-wgmanager/`
-- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r10.apk`（约 14KB）
+- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r12.apk`（约 14KB）
 - 菜单入口：网络 → WireGuard 管理
 - 许可证：Apache-2.0
 
@@ -81,8 +81,8 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 最近握手 | `wg show dump` 第 5 列 |
 | 接收/发送 | `wg show dump` 第 6、7 列，前端做单位换算 |
 | 自动刷新 | 前端每 15 秒轮询一次状态，无需手动刷新页面 |
-| 分流 / DNS | 列表直接展示每个客户端的 `AllowedIPs` 与 DNS |
-| 到期 | 显示到期日期，已过期的客户端标红 |
+| 分流 | 展示每个客户端的 `AllowedIPs`，多网段换行显示 |
+| 到期 | 显示在「最近握手」列内（`到期：YYYY-MM-DD`），已过期标红 |
 
 ## 三、依赖
 
@@ -220,6 +220,16 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r6.
 - 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
 
 ## 十、变更记录
+
+### 1.0.0-r12（列表布局调整）
+
+- 「分流」列多个网段改为换行显示
+- 去掉「DNS」列
+- 去掉「到期」列，到期日期合并到「最近握手」列内换行显示（`到期：YYYY-MM-DD`），已过期标红
+
+### 1.0.0-r11（时间格式统一）
+
+- 调整：最近握手时间改为按天显示（`YYYY-MM-DD`），与到期时间格式一致；无握手时仍显示“从未”
 
 ### 1.0.0-r10（交互修复）
 

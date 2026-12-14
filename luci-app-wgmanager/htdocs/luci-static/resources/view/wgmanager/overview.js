@@ -35,8 +35,7 @@ function fmtTime(ts) {
 	ts = +ts || 0;
 	if (!ts)
 		return '从未';
-	var d = new Date(ts * 1000);
-	return d.toLocaleString();
+	return fmtDate(ts);
 }
 
 function p2(n) {
@@ -338,21 +337,20 @@ return view.extend({
 			return E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td' }, [ p.name || '-' ]),
 				E('td', { 'class': 'td' }, [ p.address || '-' ]),
-				E('td', { 'class': 'td', 'style': 'font-size:12px;word-break:break-all' }, [ p.client_allowed_ips || '0.0.0.0/0' ]),
-				E('td', { 'class': 'td' }, [ p.client_dns || '-' ]),
-				E('td', { 'class': 'td' }, [
-					p.expires
-						? E('span', { 'style': p.expired ? 'color:#c62828' : '' }, [
-							fmtDate(p.expires) + (p.expired ? '（已过期）' : '')
-						])
-						: '-'
+				E('td', { 'class': 'td', 'style': 'font-size:12px;word-break:break-all;white-space:pre-line' }, [
+					(p.client_allowed_ips || '0.0.0.0/0').split(',').map(function(s) { return s.trim(); }).join('\n')
 				]),
 				E('td', { 'class': 'td' }, [
 					E('span', {
 						'style': 'color:' + (p.disabled ? '#999' : (online ? '#2e7d32' : '#b26a00'))
 					}, [ p.disabled ? '已禁用' : (online ? '在线' : '离线') ])
 				]),
-				E('td', { 'class': 'td' }, [ fmtTime(p.handshake) ]),
+				E('td', { 'class': 'td' }, [
+					E('div', {}, [ fmtTime(p.handshake) ]),
+					p.expires
+						? E('div', { 'style': p.expired ? 'color:#c62828' : '' }, [ '到期：' + fmtDate(p.expires) ])
+						: ''
+				]),
 				E('td', { 'class': 'td' }, [ fmtBytes(p.rx) + ' / ' + fmtBytes(p.tx) ]),
 				E('td', { 'class': 'td' }, [
 					E('button', {
@@ -406,7 +404,7 @@ return view.extend({
 				tbody.removeChild(tbody.firstChild);
 			if (!peers || !peers.length) {
 				tbody.appendChild(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td', 'colspan': 9, 'style': 'text-align:center;color:#888' }, [ '暂无客户端，点击上方"添加客户端"创建' ])
+					E('td', { 'class': 'td', 'colspan': 7, 'style': 'text-align:center;color:#888' }, [ '暂无客户端，点击上方"添加客户端"创建' ])
 				]));
 				return;
 			}
@@ -434,8 +432,6 @@ return view.extend({
 					E('th', { 'class': 'th' }, [ '名称' ]),
 					E('th', { 'class': 'th' }, [ '地址' ]),
 					E('th', { 'class': 'th' }, [ '分流' ]),
-					E('th', { 'class': 'th' }, [ 'DNS' ]),
-					E('th', { 'class': 'th' }, [ '到期' ]),
 					E('th', { 'class': 'th' }, [ '状态' ]),
 					E('th', { 'class': 'th' }, [ '最近握手' ]),
 					E('th', { 'class': 'th' }, [ '接收 / 发送' ]),
