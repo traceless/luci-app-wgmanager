@@ -1,0 +1,327 @@
+#!/usr/bin/env ucode
+// luci-app-wgmanager 纯函数库
+// 只放不依赖 uci / 文件系统 / 外部命令的函数，便于 host 侧单元测试
+'use strict';
+
+export function as_list(v) {
+	if (v == null)
+		return [];
+	if (type(v) == 'array')
+		return v;
+	return [ v ];
+}
+
+export function first_item(v) {
+	let l = as_list(v);
+	return length(l) ? l[0] : '';
+}
+
+export function ip_only(cidr) {
+	let m = match(cidr, /^([0-9.]+)/);
+	return m ? m[1] : cidr;
+}
+
+export function client_expires(sec) {
+	let v = sec.expires != null ? trim('' + sec.expires) : '';
+	if (!length(v) || !match(v, /^[0-9]+$/))
+		return 0;
+	return int(v);
+}
+
+export function valid_cidr4(s) {
+	if (type(s) != 'string')
+		return false;
+	let m = match(s, /^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\/([0-9]{1,2})$/);
+	if (!m)
+		return false;
+	for (let i = 1; i <= 4; i++) {
+		let n = int(m[i]);
+		if (n < 0 || n > 255)
+			return false;
+	}
+	let p = int(m[5]);
+	return p >= 0 && p <= 32;
+}
+
+export function valid_cidr6(s) {
+	if (type(s) != 'string')
+		return false;
+	let p = split(s, '/');
+	if (length(p) != 2)
+		return false;
+	let addr = p[0], plen = p[1];
+	if (!match(plen, /^[0-9]{1,3}$/))
+		return false;
+	let bits = int(plen);
+	if (bits < 0 || bits > 128)
+		return false;
+	if (!length(addr) || !match(addr, /^[0-9a-fA-F:]+$/))
+		return false;
+	let dbl = index(addr, '::');
+	let left = '', right = '';
+	if (dbl >= 0) {
+		left = substr(addr, 0, dbl);
+		right = substr(addr, dbl + 2);
+		if (index(right, '::') >= 0)
+			return false;
+	}
+	else {
+		left = addr;
+	}
+	let gl = 0, gr = 0;
+	if (length(left)) {
+		for (let seg in split(left, ':')) {
+			if (!match(seg, /^[0-9a-fA-F]{1,4}$/))
+				return false;
+			gl++;
+		}
+	}
+	if (length(right)) {
+		for (let seg in split(right, ':')) {
+			if (!match(seg, /^[0-9a-fA-F]{1,4}$/))
+				return false;
+			gr++;
+		}
+	}
+	if (dbl < 0)
+		return gl + gr == 8;
+	return gl + gr <= 7;
+}
+
+export function v6_expand(addr) {
+	let dbl = index(addr, '::');
+	if (dbl < 0) {
+		let g = split(addr, ':');
+		return length(g) == 8 ? g : [];
+	}
+	let left = [], right = [];
+	if (dbl > 0)
+		left = split(substr(addr, 0, dbl), ':');
+	let rest = substr(addr, dbl + 2);
+	if (length(rest))
+		right = split(rest, ':');
+	let fill = 8 - length(left) - length(right);
+	if (fill < 1)
+		return [];
+	let res = [];
+	for (let i = 0; i < length(left); i++)
+		push(res, left[i]);
+	for (let i = 0; i < fill; i++)
+		push(res, '0');
+	for (let i = 0; i < length(right); i++)
+		push(res, right[i]);
+	return res;
+}
+
+export function lower_hex(s) {
+	let out = '';
+	for (let i = 0; i < length(s); i++) {
+		let ch = substr(s, i, 1);
+		let k = index('ABCDEF', ch);
+		out += (k >= 0 ? substr('abcdef', k, 1) : ch);
+	}
+	return out;
+}
+
+export function v6_host(addr) {
+	let p = split(addr, '/');
+	let g = v6_expand(p[0]);
+	if (length(g) != 8)
+		return '';
+	let h = lower_hex(g[7]);
+	while (length(h) > 1 && substr(h, 0, 1) == '0')
+		h = substr(h, 1);
+	return h;
+}
+
+export function v6_prefix4(addr) {
+	let p = split(addr, '/');
+	let g = v6_expand(p[0]);
+	if (length(g) != 8)
+		return '';
+	let out = [];
+	for (let i = 0; i < 4; i++)
+		push(out, lower_hex(g[i]));
+	return join(':', out);
+}
+
+export function subnet6_of(addr6) {
+	if (!length(addr6))
+		return '';
+	let pre = v6_prefix4(addr6);
+	return length(pre) ? pre + '::/64' : '';
+}
+
+export function v6_client_addr(server_addr6, host) {
+	let pre = v6_prefix4(server_addr6);
+	if (!length(pre) || !length(host))
+		return '';
+	let g = split(pre, ':');
+	while (length(g) > 1 && g[length(g) - 1] == '0')
+		pop(g);
+	let base = join(':', g);
+	if (base == '0')
+		return '::' + host;
+	return base + '::' + host;
+}
+
+export function iface_v4(iface) {
+	for (let a in as_list(iface.sec.addresses)) {
+		if (index(a, ':') < 0)
+			return a;
+	}
+	return '';
+}
+
+export function iface_v6(iface) {
+	for (let a in as_list(iface.sec.addresses)) {
+		if (index(a, ':') >= 0)
+			return a;
+	}
+	return '';
+}
+
+export function valid_iface_name(s) {
+	if (type(s) != 'string')
+		return false;
+	s = trim(s);
+	if (!length(s) || length(s) > 15)
+		return false;
+	return match(s, /^[A-Za-z0-9_]+$/) != null;
+}
+
+export function sanitize_name(s) {
+	if (type(s) != 'string')
+		return '';
+	s = trim(s);
+	if (length(s) > 32)
+		s = substr(s, 0, 32);
+	return s;
+}
+
+export function valid_allowed_list(s) {
+	if (type(s) != 'string')
+		return false;
+	s = trim(s);
+	if (!length(s))
+		return false;
+	for (let part in split(s, ',')) {
+		part = trim(part);
+		if (index(part, ':') >= 0) {
+			if (!valid_cidr6(part))
+				return false;
+		}
+		else if (!valid_cidr4(part)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+export function ip_in_subnet(ip, cidr) {
+	let m = match(cidr, /^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.[0-9]{1,3}\/([0-9]{1,2})$/);
+	if (!m)
+		return false;
+	if (int(m[4]) < 24)
+		return false;
+	let prefix = m[1] + '.' + m[2] + '.' + m[3] + '.';
+	return substr(ip, 0, length(prefix)) == prefix;
+}
+
+export function conf_field(text, key) {
+	for (let line in split(text, '\n')) {
+		let t = trim(line);
+		let eq = index(t, '=');
+		if (eq < 0)
+			continue;
+		if (trim(substr(t, 0, eq)) == key)
+			return trim(substr(t, eq + 1));
+	}
+	return '';
+}
+
+export function next_client_ip(iface, peers) {
+	let saddr = iface_v4(iface);
+	let m = match(saddr, /^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.[0-9]{1,3}\//);
+	if (!m)
+		return '';
+	let prefix = m[1] + '.' + m[2] + '.' + m[3];
+	let used = {};
+	for (let p in peers) {
+		let ip = ip_only(first_item(p.sec.allowed_ips));
+		if (length(ip))
+			used[ip] = true;
+	}
+	for (let i = 2; i < 255; i++) {
+		let ip = prefix + '.' + i;
+		if (used[ip] == null)
+			return ip;
+	}
+	return '';
+}
+
+export function next_client_ip6(iface, peers) {
+	let saddr = iface_v6(iface);
+	if (!length(saddr))
+		return '';
+	let pre = v6_prefix4(saddr);
+	if (!length(pre))
+		return '';
+	let used = {};
+	let self_host = v6_host(saddr);
+	if (length(self_host))
+		used[self_host] = true;
+	for (let p in peers) {
+		for (let a in as_list(p.sec.allowed_ips)) {
+			if (index(a, ':') < 0)
+				continue;
+			let h = v6_host(a);
+			if (length(h))
+				used[h] = true;
+		}
+	}
+	for (let i = 2; i < 0xffff; i++) {
+		let h = sprintf('%x', i);
+		if (used[h] == null)
+			return v6_client_addr(saddr, h);
+	}
+	return '';
+}
+
+export function ip_used(peers, ip) {
+	for (let p in peers) {
+		if (ip_only(first_item(p.sec.allowed_ips)) == ip)
+			return true;
+	}
+	return false;
+}
+
+export function next_free_subnet(ifaces) {
+	let used = {};
+	for (let iface in ifaces) {
+		for (let a in as_list(iface.sec.addresses)) {
+			let m = match(a, /^10\.([0-9]{1,3})\./);
+			if (m)
+				used[int(m[1])] = true;
+		}
+	}
+	for (let k = 8; k < 60; k++) {
+		if (used[k] == null)
+			return '10.' + k + '.0.1/24';
+	}
+	return '';
+}
+
+export function next_free_port(ifaces) {
+	let max = 0;
+	for (let iface in ifaces) {
+		let p = iface.sec.listen_port ? int(iface.sec.listen_port) : 51820;
+		if (p > max)
+			max = p;
+	}
+	if (max <= 0)
+		return '51820';
+	if (max + 1 > 65535)
+		return '';
+	return '' + (max + 1);
+}

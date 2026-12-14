@@ -2,9 +2,9 @@
 
 类似 wg-easy 的 WireGuard 服务端管理插件，原生 LuCI 实现，零额外常驻进程。
 
-- 版本：1.0.0-r18
+- 版本：1.0.0-r19
 - 源码目录：`luci-app-wgmanager/`
-- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r18.apk`（约 20KB）
+- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r19.apk`（约 20KB）
 - 菜单入口：网络 → WireGuard Manager
 - 界面语言：简体中文 / English（跟随 LuCI 系统语言，不做繁体）
 - 许可证：Apache-2.0
@@ -186,8 +186,8 @@ ubus -v list luci.wgmanager
 方式二：单独安装 apk
 
 ```sh
-scp luci-app-wgmanager-1.0.0-r18.apk root@<设备IP>:/tmp/
-ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r18.apk'
+scp luci-app-wgmanager-1.0.0-r19.apk root@<设备IP>:/tmp/
+ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r19.apk'
 ```
 
 使用流程：
@@ -230,16 +230,27 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r18
 1. **待开发**：客户端「允许访问内网」开关 —— 按客户端设置 `route_allowed_ips` 与防火墙联动，只放行该客户端到 LAN 的流量（当前需手动改该客户端的 `AllowedIPs`）
 2. 服务器多端口/多协议共存（WireGuard + AmneziaWG）—— **已评估，暂不做**：多端口需为同一实例额外开 nftables DNAT 入口（可行、零新依赖）；多协议需 `kmod-amneziawg` + `amneziawg-tools` + `luci-proto-amneziawg`，属第三方内核模块依赖，需随内核版本自行维护编译，暂不引入
 3. ~~简繁英多语言（po 化，改为 `luci-i18n-wgmanager-*` 分包）~~（r18 已完成简英双语，前端内置字典，不做繁体）
-4. 单元测试脚本（ucode 纯函数拆分 + host 侧测试）
+4. ~~单元测试脚本（ucode 纯函数拆分 + host 侧测试）~~（r19 已完成）
+5. 服务端到客户端侧子网的路由（site-to-site）—— **已评估，暂缓**：需为每个客户端增加「客户端侧子网」，合并进服务端 peer 的 `allowed_ips` 并加路由，同时补 LAN→wg 转发；客户端侧仍需自行配置转发与 `AllowedIPs`，且存在多客户端子网重叠导致路由冲突的风险
 
 ## 九、开发注意事项
 
 - apk 包管理器要求版本号不带连字符，`PKG_VERSION` 只用数字和点
 - 修改 feed 内文件会在 `scripts/feeds update` 时被覆盖；本仓库作为 feed 引入后，`feeds/wgwebui/` 下的内容同样会被覆盖，改动应回到本仓库提交
 - ucode 后端改动后需 `/etc/init.d/rpcd reload` 才会生效
+- 纯函数在 `luci-app-wgmanager/root/usr/share/wgmanager/wgmanager_lib.uc`（不依赖 uci / 文件系统 / 外部命令），单元测试在 `tests/test_lib.uc`
+- 跑测试：`staging_dir/hostpkg/bin/ucode package/luci-app-wgmanager/tests/test_lib.uc`（host 侧，测试文件不随包安装）
 - 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
 
 ## 十、变更记录
+
+### 1.0.0-r19（纯函数拆分与单元测试）
+
+- 把不依赖 uci / 文件系统 / 外部命令的纯函数抽到 `/usr/share/wgmanager/wgmanager_lib.uc`，`wgmanager.uc` 通过 `import` 引用
+- 新增 `tests/test_lib.uc`：62 条用例，覆盖 CIDR 校验、IPv6 展开与取前缀、AllowedIPs 校验、客户端 `.conf` 解析、地址/网段/端口自动分配
+- 重构（便于测试）：`ip_used(c, iface, ip)` → `ip_used(peers, ip)`；`next_free_subnet(c)` / `next_free_port(c)` 改为接收实例列表
+- 实测：host 侧 `62 项通过，0 项失败`；设备上装 r19 后 `list_instances`/`status`/`get_config`/`add_client`/`del_client` 均正常
+- 测试文件不随包安装；运行方式见「开发注意事项」
 
 ### 1.0.0-r18（简英双语）
 

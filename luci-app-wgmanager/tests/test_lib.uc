@@ -1,0 +1,119 @@
+#!/usr/bin/env ucode
+// luci-app-wgmanager 单元测试（host 侧运行，不依赖 uci / 设备）
+// 用法：<固件源码树>/staging_dir/hostpkg/bin/ucode package/luci-app-wgmanager/tests/test_lib.uc
+'use strict';
+
+import * as lib from '../root/usr/share/wgmanager/wgmanager_lib.uc';
+
+let pass = 0, fail = 0;
+
+function eq(actual, expected, name) {
+	let a = sprintf('%J', actual), e = sprintf('%J', expected);
+	if (a == e) {
+		pass++;
+		return;
+	}
+	fail++;
+	printf('FAIL  %s\n      期望 %s\n      实际 %s\n', name, e, a);
+}
+
+function ok(cond, name) {
+	eq(!!cond, true, name);
+}
+
+// ---- as_list / first_item / ip_only ----
+eq(lib.as_list(null), [], 'as_list(null) 返回空数组');
+eq(lib.as_list('x'), [ 'x' ], 'as_list(标量) 包成数组');
+eq(lib.as_list([ 'a', 'b' ]), [ 'a', 'b' ], 'as_list(数组) 原样返回');
+eq(lib.first_item(null), '', 'first_item(null) 返回空串');
+eq(lib.first_item([ 'a', 'b' ]), 'a', 'first_item 取第一个');
+eq(lib.ip_only('10.8.0.2/32'), '10.8.0.2', 'ip_only 去掉掩码');
+
+// ---- client_expires ----
+eq(lib.client_expires({ expires: '1798732799' }), 1798732799, 'client_expires 正常时间戳');
+eq(lib.client_expires({ expires: '' }), 0, 'client_expires 空串为 0');
+eq(lib.client_expires({}), 0, 'client_expires 缺字段为 0');
+eq(lib.client_expires({ expires: 'abc' }), 0, 'client_expires 非数字为 0');
+
+// ---- valid_cidr4 ----
+ok(lib.valid_cidr4('10.8.0.1/24'), 'valid_cidr4 合法');
+ok(!lib.valid_cidr4('10.8.0.1/33'), 'valid_cidr4 掩码越界');
+ok(!lib.valid_cidr4('10.8.0/24'), 'valid_cidr4 缺段');
+ok(!lib.valid_cidr4('300.1.1.1/24'), 'valid_cidr4 段越界');
+ok(!lib.valid_cidr4(12345), 'valid_cidr4 非字符串');
+
+// ---- valid_cidr6 ----
+ok(lib.valid_cidr6('fd00:8::1/64'), 'valid_cidr6 压缩写法');
+ok(lib.valid_cidr6('::1/128'), 'valid_cidr6 回环');
+ok(!lib.valid_cidr6('fd00:8::1'), 'valid_cidr6 缺掩码');
+ok(!lib.valid_cidr6('fd00::/129'), 'valid_cidr6 掩码越界');
+ok(!lib.valid_cidr6('fd00:::1/64'), 'valid_cidr6 多余冒号');
+
+// ---- v6 工具 ----
+eq(length(lib.v6_expand('fd00:8::1')), 8, 'v6_expand 补齐 8 段');
+eq(lib.v6_host('fd00:8::0002/128'), '2', 'v6_host 去前导零');
+eq(lib.v6_host('fd00:8::1:2:3'), '3', 'v6_host 取最后一段');
+eq(lib.lower_hex('FD00AB'), 'fd00ab', 'lower_hex 转小写');
+eq(lib.subnet6_of('fd00:8::1/64'), 'fd00:8:0:0::/64', 'subnet6_of 取 /64 前缀');
+eq(lib.subnet6_of(''), '', 'subnet6_of 空输入');
+eq(lib.v6_client_addr('fd00:8::1/64', '2'), 'fd00:8::2', 'v6_client_addr 拼接客户端地址');
+eq(lib.v6_client_addr('fd00:8:0:0::1/64', 'a'), 'fd00:8::a', 'v6_client_addr 折叠零段');
+eq(lib.v6_client_addr('', '2'), '', 'v6_client_addr 无前缀返回空');
+
+// ---- 名称与校验 ----
+ok(lib.valid_iface_name('wg1'), 'valid_iface_name 合法');
+ok(lib.valid_iface_name('WG_1'), 'valid_iface_name 大写与下划线');
+ok(!lib.valid_iface_name('wg-1'), 'valid_iface_name 含连字符');
+ok(!lib.valid_iface_name(''), 'valid_iface_name 空串');
+ok(!lib.valid_iface_name('abcdefghijklmnop'), 'valid_iface_name 超 15 字符');
+eq(lib.sanitize_name('  phone  '), 'phone', 'sanitize_name 去空白');
+eq(length(lib.sanitize_name('0123456789012345678901234567890123456789')), 32, 'sanitize_name 截断 32');
+eq(lib.sanitize_name(null), '', 'sanitize_name 非字符串');
+
+ok(lib.valid_allowed_list('0.0.0.0/0'), 'valid_allowed_list 全局');
+ok(lib.valid_allowed_list('192.168.5.0/24,10.8.0.0/24'), 'valid_allowed_list 多网段');
+ok(lib.valid_allowed_list('0.0.0.0/0,fd00::/64'), 'valid_allowed_list 双栈');
+ok(!lib.valid_allowed_list('nope'), 'valid_allowed_list 非法项');
+ok(!lib.valid_allowed_list(''), 'valid_allowed_list 空串');
+
+ok(lib.ip_in_subnet('10.8.0.9', '10.8.0.1/24'), 'ip_in_subnet 命中');
+ok(!lib.ip_in_subnet('10.9.0.9', '10.8.0.1/24'), 'ip_in_subnet 不命中');
+ok(!lib.ip_in_subnet('10.8.0.9', '10.8.0.1/16'), 'ip_in_subnet 前缀过小直接拒绝');
+ok(!lib.ip_in_subnet('10.8.0.9', 'bad'), 'ip_in_subnet 非法 CIDR');
+
+// ---- conf 解析 ----
+let conf = '[Interface]\nPrivateKey = abcDEf=\nAddress = 10.8.0.9/32, fd00:8::9/128\n\n[Peer]\nAllowedIPs = 0.0.0.0/0\n';
+eq(lib.conf_field(conf, 'PrivateKey'), 'abcDEf=', 'conf_field 提取 PrivateKey');
+eq(lib.conf_field(conf, 'Address'), '10.8.0.9/32, fd00:8::9/128', 'conf_field 提取 Address');
+eq(lib.conf_field(conf, 'Missing'), '', 'conf_field 缺字段返回空');
+
+// ---- 地址分配 ----
+let iface = { name: 'wg0', sec: { addresses: [ '10.8.0.1/24', 'fd00:8::1/64' ], listen_port: '51820' } };
+let peers = [
+	{ sec: { allowed_ips: [ '10.8.0.2/32', 'fd00:8::2/128' ] } },
+	{ sec: { allowed_ips: [ '10.8.0.3/32', 'fd00:8::3/128' ] } }
+];
+eq(lib.next_client_ip(iface, peers), '10.8.0.4', 'next_client_ip 跳过已用地址');
+eq(lib.next_client_ip(iface, []), '10.8.0.2', 'next_client_ip 空列表取 .2');
+eq(lib.next_client_ip({ sec: { addresses: [] } }, []), '', 'next_client_ip 无隧道地址返回空');
+eq(lib.next_client_ip6(iface, peers), 'fd00:8::4', 'next_client_ip6 跳过已用地址');
+eq(lib.next_client_ip6({ sec: { addresses: [ '10.8.0.1/24' ] } }, []), '', 'next_client_ip6 无 v6 地址返回空');
+eq(lib.iface_v4(iface), '10.8.0.1/24', 'iface_v4 取 v4 地址');
+eq(lib.iface_v6(iface), 'fd00:8::1/64', 'iface_v6 取 v6 地址');
+ok(lib.ip_used(peers, '10.8.0.2'), 'ip_used 命中');
+ok(!lib.ip_used(peers, '10.8.0.30'), 'ip_used 未占用');
+
+// ---- 实例网段与端口分配 ----
+eq(lib.next_free_subnet([]), '10.8.0.1/24', 'next_free_subnet 空环境取 10.8');
+eq(lib.next_free_subnet([
+	{ sec: { addresses: [ '10.8.0.1/24' ] } },
+	{ sec: { addresses: [ '10.9.0.1/24' ] } }
+]), '10.10.0.1/24', 'next_free_subnet 跳过已用网段');
+eq(lib.next_free_port([]), '51820', 'next_free_port 空环境取 51820');
+eq(lib.next_free_port([
+	{ sec: { listen_port: '51820' } },
+	{ sec: { listen_port: '51821' } }
+]), '51822', 'next_free_port 递增');
+
+printf('\n%d 项通过，%d 项失败\n', pass, fail);
+exit(fail > 0 ? 1 : 0);
