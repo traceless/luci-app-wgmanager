@@ -388,8 +388,31 @@ export function remote_subnets_of(allowed, host4, host6) {
 	return join(',', out);
 }
 
-export function conf_field(text, key) {
-	for (let line in split(text, '\n')) {
+// 取客户端隧道地址：以 peer 的 allowed_ips 为准（/32 与 /128），缺失时回退元数据
+export function hosts_of_allowed(allowed, fallback4, fallback6) {
+	let host4 = '', host6 = '';
+	for (let a in as_list(allowed)) {
+		a = trim('' + a);
+		if (!length(a))
+			continue;
+		let p = split(a, '/');
+		let bits = length(p) > 1 ? p[1] : '';
+		if (index(a, ':') >= 0) {
+			if (!length(host6) && bits == '128')
+				host6 = v6_host(a);
+		}
+		else if (!length(host4) && bits == '32') {
+			host4 = ip_only(a);
+		}
+	}
+	if (!length(host4) && type(fallback4) == 'string')
+		host4 = trim(fallback4);
+	if (!length(host6) && type(fallback6) == 'string')
+		host6 = trim(fallback6);
+	return { host4: host4, host6: host6 };
+}
+
+export function conf_field(text, key) {	for (let line in split(text, '\n')) {
 		let t = trim(line);
 		let eq = index(t, '=');
 		if (eq < 0)

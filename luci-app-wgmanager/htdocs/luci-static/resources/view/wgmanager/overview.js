@@ -19,6 +19,8 @@ var callImport = rpc.declare({ object: 'luci.wgmanager', method: 'import_client'
 var callExport = rpc.declare({ object: 'luci.wgmanager', method: 'export_client', params: [ 'iface', 'pubkey' ] });
 var callBackup = rpc.declare({ object: 'luci.wgmanager', method: 'export_backup', params: [ 'iface' ] });
 var callRestore = rpc.declare({ object: 'luci.wgmanager', method: 'import_backup', params: [ 'iface', 'data' ] });
+var callCheck = rpc.declare({ object: 'luci.wgmanager', method: 'check_config', params: [ 'iface' ] });
+var callRepair = rpc.declare({ object: 'luci.wgmanager', method: 'repair_config', params: [ 'iface' ] });
 
 // 界面语言：取 LuCI 的 L.env.lang，en 开头视为英文
 var EN = (function() {
@@ -193,7 +195,7 @@ return view.extend({
 			return callConfig(name).then(function(c) {
 				cfg = c || {};
 				applyConfig(cfg);
-				return self.refresh();
+				return self.refresh().then(function() { runCheck(); });
 			}).catch(function(e) {
 				notify(T('切换实例失败: ', 'Switch instance failed: ') + e, 'danger');
 			});
@@ -230,6 +232,7 @@ return view.extend({
 				}
 				notify(T('配置已保存并应用', 'Configuration saved and applied'), 'success');
 				self.refresh();
+				runCheck();
 				callConfig(currentIface).then(function(c) {
 					cfg = c || {};
 					self.reloadInstances();
@@ -655,6 +658,91 @@ return view.extend({
 			}
 		}, [ T('复制', 'Copy') ]);
 
+		var checkBar = E('div', {
+			'style': 'display:none;margin:8px 0;padding:8px 12px;border-radius:4px;border:1px solid #ffd54f;background:#fff8e1;color:#8d6e00;font-size:13px'
+		}, []);
+		var lastIssues = [];
+
+		function issueLabel(level) {
+			return level == 'error' ? T('错误', 'Error') : (level == 'warn' ? T('警告', 'Warning') : T('提示', 'Info'));
+		}
+
+		function fixable(issues) {
+			for (var i = 0; i < issues.length; i++) {
+				if (issues[i].fix)
+					return true;
+			}
+			return false;
+		}
+
+		function renderCheck(issues) {
+			lastIssues = issues || [];
+			while (checkBar.firstChild)
+				checkBar.removeChild(checkBar.firstChild);
+			if (!lastIssues.length) {
+				checkBar.style.display = 'none';
+				return;
+			}
+			checkBar.style.display = 'block';
+			checkBar.appendChild(E('strong', {}, [ T('检测到 ' + lastIssues.length + ' 项配置不一致', lastIssues.length + ' configuration issue(s) detected') ]));
+			checkBar.appendChild(E('span', { 'style': 'margin-left:8px' }, [
+				E('button', { 'class': 'btn cbi-button', 'style': 'margin-right:6px', 'click': function() { showIssues(); } }, [ T('查看', 'Details') ]),
+				fixable(lastIssues) ? E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function() { doRepair(); } }, [ T('一键修复', 'Repair all') ]) : ''
+			]));
+		}
+
+		function showIssues() {
+			var body = [];
+			if (!lastIssues.length) {
+				body.push(E('p', {}, [ T('未发现配置不一致，插件配置与系统状态一致。', 'No inconsistencies found. The plugin state matches the system.') ]));
+			}
+			else {
+				lastIssues.forEach(function(it) {
+					body.push(E('div', { 'style': 'margin-bottom:8px;font-size:13px;line-height:1.5' }, [
+						E('span', {
+							'style': 'display:inline-block;min-width:44px;margin-right:6px;color:' + (it.level == 'error' ? '#c62828' : (it.level == 'warn' ? '#b26a00' : '#666'))
+						}, [ issueLabel(it.level) ]),
+						E('span', {}, [ (it.client ? '[' + it.client + '] ' : '') + (it.detail || it.code) ]),
+						it.fix ? '' : E('span', { 'style': 'color:#888' }, [ ' ' + T('（需手动处理）', '(manual)') ])
+					]));
+				});
+			}
+			ui.showModal(T('配置自检', 'Configuration check'), body.concat([
+				E('div', { 'class': 'right' }, [
+					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ T('关闭', 'Close') ]),
+					fixable(lastIssues) ? E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function() { doRepair(); } }, [ T('一键修复', 'Repair all') ]) : ''
+				])
+			]));
+		}
+
+		function doRepair() {
+			return callRepair(currentIface).then(function(res) {
+				if (!res || res.ok === false) {
+					notify((res && res.error) || T('修复失败', 'Repair failed'), 'danger');
+					return;
+				}
+				ui.hideModal();
+				var n = (res.fixed || []).length;
+				notify(T('已修复 ' + n + ' 项', 'Repaired ' + n + ' item(s)'), n ? 'success' : 'info');
+				renderCheck(res.issues || []);
+				callConfig(currentIface).then(function(c) {
+					cfg = c || {};
+					applyConfig(cfg);
+				}).catch(function() {});
+				self.refresh();
+				self.reloadInstances();
+			}).catch(function(e) {
+				notify(T('修复失败: ', 'Repair failed: ') + e, 'danger');
+			});
+		}
+
+		function runCheck() {
+			return callCheck(currentIface).then(function(res) {
+				renderCheck((res && res.issues) || []);
+				return lastIssues;
+			}).catch(function() { return lastIssues; });
+		}
+
 		function renderStatus(s) {
 			var text = T('未配置', 'Not configured');
 			if (s && s.exists)
@@ -675,11 +763,13 @@ return view.extend({
 		renderStatus(st);
 		renderPeers(st.peers || []);
 		poll.add(function() { return self.refresh(); }, 15);
+		runCheck();
 
 		return E('div', {}, [
 			E('h2', {}, [ T('WireGuard 管理', 'WireGuard Manager') ]),
 			E('p', { 'style': 'color:#666;margin-bottom:4px' }, [ statusNode ]),
 			E('p', { 'style': 'color:#666' }, [ T('服务端公钥：', 'Server public key: '), pubNode, pubCopy ]),
+			checkBar,
 
 			E('h3', {}, [ T('管理实例', 'Instances') ]),
 			E('div', { 'class': 'cbi-map' }, [
@@ -709,7 +799,8 @@ return view.extend({
 				E('div', { 'class': 'cbi-page-actions' }, [
 					E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': save }, [ T('保存并应用', 'Save & Apply') ]),
 					E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': doBackup }, [ T('备份配置', 'Backup config') ]),
-					E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': showRestore }, [ T('恢复配置', 'Restore config') ])
+					E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': showRestore }, [ T('恢复配置', 'Restore config') ]),
+					E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': function() { runCheck().then(function() { showIssues(); }); } }, [ T('配置自检', 'Check config') ])
 				])
 			]),
 

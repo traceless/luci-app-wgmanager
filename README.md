@@ -2,9 +2,9 @@
 
 类似 wg-easy 的 WireGuard 服务端管理插件，原生 LuCI 实现，零额外常驻进程。
 
-- 版本：1.0.0-r21
+- 版本：1.0.0-r22
 - 源码目录：`luci-app-wgmanager/`
-- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r21.apk`（约 20KB）
+- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r22.apk`（约 20KB）
 - 菜单入口：网络 → WireGuard Manager
 - 界面语言：简体中文 / English（跟随 LuCI 系统语言，不做繁体）
 - 许可证：Apache-2.0
@@ -62,6 +62,7 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | NAT | 开启后客户端可经本机访问互联网（对隧道网段做 masquerade，仅作用于出非 wg 接口的流量） |
 | 服务端公钥 | 状态区展示，支持一键复制 |
 | 配置备份 / 恢复 | 按实例导出服务器与全部客户端（含私钥）为一份 JSON，可一键恢复到当前实例 |
+| 配置自检 / 一键修复 | 页面加载时检查接口运行态、防火墙段、NAT 规则、路由与客户端元数据；发现问题在顶部提示，托管项可一键修复，共用项只报差异 |
 
 首次保存时自动完成：创建对应接口、生成服务器私钥、放行 UDP 端口、创建 `wgmanager_<实例>` 防火墙区域与 wg→wan、wg→lan、lan→wg 转发。
 
@@ -74,6 +75,7 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 删除 | 同时清理运行时 peer 与私钥记录 |
 | 二维码 | 前端 `uqr` 渲染 SVG，手机 WireGuard App 扫码即用 |
 | 配置导出 | 弹窗显示完整 `.conf` 文本，提供「复制配置」与「下载 .conf」 |
+| 数据源 | 隧道地址与名称以 `network` 中的 peer 为准（`allowed_ips` / `description`），元数据仅作兜底；手工在 LuCI 修改后按实际值显示 |
 | 配置导入 | 粘贴客户端 `.conf`，自动解析私钥/地址/DNS/AllowedIPs 并创建 peer |
 | 客户端编辑 | 修改名称、客户端 `AllowedIPs`（全局 / 仅隧道 / 内网+隧道 / 自定义）、单独 DNS |
 | 客户端侧子网（site-to-site） | 为单个客户端声明对端路由器后面的网段（逗号分隔，v4/v6 均可），写入 peer 的 `allowed_ips` 并自动建路由，本机 LAN 可直接访问；对端路由器需自行开启转发 |
@@ -171,6 +173,8 @@ config client 'c_xxxxxxxx'
 | `export_backup` | `iface` | 导出该实例服务器与全部客户端配置（含私钥） |
 | `import_backup` | `iface`、`data` | 从 JSON 备份恢复到该实例，覆盖该实例现有客户端 |
 | `enforce_expiry` | `iface`（可省略） | 禁用已到期客户端，省略则遍历全部实例，供 cron 调用 |
+| `check_config` | `iface` | 只读自检，返回 `issues[]`（`level`/`code`/`scope`/`client`/`detail`/`fix`） |
+| `repair_config` | `iface` | 幂等修复托管项与元数据差异，返回 `fixed[]` 与复查后的 `issues[]` |
 
 `iface` 均可省略：省略时回退到旧行为（优先 `wg0`，否则取第一个 WireGuard 接口），保证旧调用方式与 r12 及更早的数据兼容。
 
@@ -180,6 +184,7 @@ config client 'c_xxxxxxxx'
 ubus call luci.wgmanager list_instances
 ubus call luci.wgmanager status '{"iface":"wg0"}'
 ubus call luci.wgmanager get_config '{"iface":"wg1"}'
+ubus call luci.wgmanager check_config '{"iface":"wg0"}'
 ubus -v list luci.wgmanager
 ```
 
@@ -190,8 +195,8 @@ ubus -v list luci.wgmanager
 方式二：单独安装 apk
 
 ```sh
-scp luci-app-wgmanager-1.0.0-r21.apk root@<设备IP>:/tmp/
-ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r21.apk'
+scp luci-app-wgmanager-1.0.0-r22.apk root@<设备IP>:/tmp/
+ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r22.apk'
 ```
 
 使用流程：
@@ -210,6 +215,8 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r21
 - 分流目前只处理 IPv4：客户端 `AllowedIPs` 支持 v6 写法但不做预设，隧道内 IPv6 仅用于直连访问隧道内地址
 - 已存在的客户端不会自动补发 IPv6 地址（地址在新增/导入时分配），需要时删除重建或重新导入
 - site-to-site 只负责服务端这一侧：客户端侧路由器需自行开启转发并在其 WireGuard 接口放行对应网段；同一实例内不同客户端声明的对端网段不能重叠，也不能与本机隧道网段或 LAN 网段重叠（保存时已做校验）
+- 手动修改 `/etc/config` 或 LuCI 其他页面不会被实时同步：自检在页面加载、保存、切换实例时执行，改动后点「配置自检」或保存一次即可发现差异
+- 孤儿元数据（peer 已删除但私钥记录残留）只提示、不自动删除，需人工确认后清理
 - 无流量曲线，仅显示累计收发字节
 - 公网地址需手动填写；DDNS 场景需自己保持域名解析更新
 - 界面为简/英双语，按 LuCI 系统语言切换；系统语言为繁体时显示简体
@@ -238,6 +245,7 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r21
 3. ~~简繁英多语言（po 化，改为 `luci-i18n-wgmanager-*` 分包）~~（r18 已完成简英双语，前端内置字典，不做繁体）
 4. ~~单元测试脚本（ucode 纯函数拆分 + host 侧测试）~~（r19 已完成）
 5. ~~服务端到客户端侧子网的路由（site-to-site）~~（r20 已完成：客户端可声明对端网段，写入 peer `allowed_ips` 并按 `route_allowed_ips` 自动建路由，同时补 LAN→wg 转发；对端路由器仍需自行开启转发并放行该网段）
+6. ~~配置漂移的检测与修复~~（r22 已完成：`check_config` 只读自检 + `repair_config` 一键修复；**不做**常驻进程实时同步——UCI 无变更事件，且"谁覆盖谁"的语义不成立）
 
 ## 九、开发注意事项
 
@@ -249,6 +257,15 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r21
 - 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
 
 ## 十、变更记录
+
+### 1.0.0-r22（配置自检与 peer 优先）
+
+- 新增只读 RPC `check_config`：检查接口运行态与监听端口、UDP 放行规则、zone（`forward`/`masq`/`network`）、三个转发段、NAT 规则文件、每个 peer 的地址/路由开关/对端网段路由/网段冲突、元数据与 peer 的地址与名称差异、孤儿元数据、过期未禁用、手工新增的未纳管 peer
+- 新增 `repair_config`：幂等重放防火墙与 NAT、按 peer 回写元数据、为声明对端网段的 peer 打开 `route_allowed_ips`、禁用已到期客户端、纳管手工新增 peer（无私有钥），随后 `ifup` + `fw4 reload` 并返回复查结果；孤儿元数据不自动删除（含私钥，需人工确认）
+- 数据源改为 peer 优先：`status`、客户端编辑、`export_client`、`export_backup` 的隧道地址与名称一律取自 peer 的 `allowed_ips` / `description`，元数据仅作兜底，避免手工改 peer 后被编辑操作覆盖
+- 前端：页面加载、保存后、切换实例后自动自检；不一致时顶部黄色横幅 + 「查看」/「一键修复」，服务器操作区新增「配置自检」按钮；文案简英双语
+- 单测新增 `hosts_of_allowed` 7 项，总数 91→98
+- 实测：正常状态 0 问题；把 zone `masq` 改回 `1`、去掉 peer 的对端网段（路由缺失）、把元数据地址改成 `10.8.0.9`，自检分别报 `fw_zone_masq` / `route_missing` / `meta_addr_mismatch`，一键修复后归零；手工删除 peer 报 `orphan_meta`；手工新增 peer 报 `peer_unmanaged` 并可纳管；把 peer 地址改成 `10.8.0.9` 后 `status` 与导出 `.conf` 立即显示新地址，元数据由修复同步
 
 ### 1.0.0-r21（站点互通保留源地址）
 
@@ -429,4 +446,15 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r21
 - `masq=0`（r21）：同样的包回程为 `src=192.168.10.1 dst=192.168.5.5`，源地址保留
 - `nft list chain inet fw4 srcnat_wgmanager_wg0` 由 `meta nfproto ipv4 fullcone` 变为空链；`wgmanager_snat_wg0` 的 `ip saddr 10.8.0.0/24 oifname != "wg0" masquerade` 保留，隧道网段出 `br-lan` 仍被 SNAT 为 `192.168.5.5`
 - 迁移：装 r21 后 `uci get firewall.wgmanager_zone_wg0.masq` 为 `1`，调用一次 `save_server` 后变为 `0`
+
+### 配置自检实测（r22，同设备）
+
+- 正常状态：`check_config` 返回 `issues: []`
+- 手工 `uci set firewall.wgmanager_zone_wg0.masq=1` + `fw4 reload`：报 `fw_zone_masq`；`repair_config` 后 `masq` 回到 `0`，复查为空
+- 手工给 peer 追加 `allowed_ips 192.168.30.0/24`（不 `ifup`）：报 `route_missing`；修复后 `ip route` 出现 `192.168.30.0/24 dev wg0 proto static`
+- 手工把元数据地址改成 `10.8.0.9`：报 `meta_addr_mismatch`；修复后元数据回到 peer 的 `10.8.0.3`
+- 手工删除 peer：报 `orphan_meta`（提示含私钥，不自动删除）；删除元数据后复查为空
+- 手工新增 peer（`wg genkey` 生成公钥）：报 `peer_unmanaged`；修复后生成元数据（无私有钥）并复查为空
+- peer 优先验证：把 peer 地址改成 `10.8.0.9/32` 后，`status` 与 `export_client` 的 `Address` 立即变为 `10.8.0.9`，`check_config` 报元数据差异，修复后元数据同步为 `10.8.0.9`
+- 单测：`tests/test_lib.uc` 98 项全部通过
 

@@ -20,7 +20,9 @@ case "$1" in
 	"export_client": { "iface": "", "pubkey": "" },
 	"export_backup": { "iface": "" },
 	"import_backup": { "iface": "", "data": "" },
-	"enforce_expiry": { "iface": "" }
+	"enforce_expiry": { "iface": "" },
+	"check_config": { "iface": "" },
+	"repair_config": { "iface": "" }
 }
 EOF
 	;;
