@@ -2,9 +2,9 @@
 
 类似 wg-easy 的 WireGuard 服务端管理插件，原生 LuCI 实现，零额外常驻进程。
 
-- 版本：1.0.0-r19
+- 版本：1.0.0-r21
 - 源码目录：`luci-app-wgmanager/`
-- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r19.apk`（约 20KB）
+- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r21.apk`（约 20KB）
 - 菜单入口：网络 → WireGuard Manager
 - 界面语言：简体中文 / English（跟随 LuCI 系统语言，不做繁体）
 - 许可证：Apache-2.0
@@ -59,11 +59,11 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 客户端 DNS | 下发到客户端配置，可留空 |
 | 公网地址 | 客户端 Endpoint 使用，可填 IPv4、IPv6 或 DDNS 域名；IPv6 自动加方括号；留空取 WAN 的 IPv4，没有则取 WAN 的 IPv6 |
 | MTU | 可选，576–1500 |
-| NAT | 开启后客户端可经本机访问互联网（zone masq） |
+| NAT | 开启后客户端可经本机访问互联网（对隧道网段做 masquerade，仅作用于出非 wg 接口的流量） |
 | 服务端公钥 | 状态区展示，支持一键复制 |
 | 配置备份 / 恢复 | 按实例导出服务器与全部客户端（含私钥）为一份 JSON，可一键恢复到当前实例 |
 
-首次保存时自动完成：创建对应接口、生成服务器私钥、放行 UDP 端口、创建 `wgmanager_<实例>` 防火墙区域与 wg→wan、wg→lan 转发。
+首次保存时自动完成：创建对应接口、生成服务器私钥、放行 UDP 端口、创建 `wgmanager_<实例>` 防火墙区域与 wg→wan、wg→lan、lan→wg 转发。
 
 ### 客户端
 
@@ -76,6 +76,7 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 配置导出 | 弹窗显示完整 `.conf` 文本，提供「复制配置」与「下载 .conf」 |
 | 配置导入 | 粘贴客户端 `.conf`，自动解析私钥/地址/DNS/AllowedIPs 并创建 peer |
 | 客户端编辑 | 修改名称、客户端 `AllowedIPs`（全局 / 仅隧道 / 内网+隧道 / 自定义）、单独 DNS |
+| 客户端侧子网（site-to-site） | 为单个客户端声明对端路由器后面的网段（逗号分隔，v4/v6 均可），写入 peer 的 `allowed_ips` 并自动建路由，本机 LAN 可直接访问；对端路由器需自行开启转发 |
 | 到期时间 | 按日期设置，到期后自动禁用（cron 每 5 分钟检查一次） |
 
 ### 状态
@@ -86,7 +87,7 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 最近握手 | `wg show dump` 第 5 列 |
 | 接收/发送 | `wg show dump` 第 6、7 列，前端做单位换算 |
 | 自动刷新 | 前端每 15 秒轮询一次状态，无需手动刷新页面 |
-| 分流 | 展示每个客户端的 `AllowedIPs`，多网段换行显示 |
+| 分流 | 展示每个客户端的 `AllowedIPs`，多网段换行显示；有对端网段时下方追加「对端网段」 |
 | 到期 | 显示在「最近握手」列内（`到期：YYYY-MM-DD`），已过期标红 |
 
 ## 三、依赖
@@ -118,9 +119,12 @@ config wireguard_wg0
 	option public_key '...'
 	option preshared_key '...'
 	list allowed_ips '10.8.0.2/32'
-	option route_allowed_ips '0'
+	list allowed_ips '192.168.10.0/24'
+	option route_allowed_ips '1'
 	option persistent_keepalive '25'
 ```
+
+`allowed_ips` 第一条是客户端隧道地址，其余为客户声明的对端网段；`route_allowed_ips '1'` 让 netifd 按 `allowed_ips` 自动建立到对端网段的路由（r20 起新写入的 peer 都是 `1`，旧 peer 在编辑保存后升级）。
 
 ### /etc/config/wgmanager
 
@@ -144,7 +148,7 @@ config client 'c_xxxxxxxx'
 
 `server` 段用 `interface` 字段关联具体接口，`client` 段的 `interface` 字段用于区分实例；r12 及更早写入的客户端没有该字段，按任意实例通配（公钥本身唯一）。
 
-防火墙按实例生成独立段名：`wgmanager_rule_<实例>`、`wgmanager_zone_<实例>`（zone 名 `wgmanager_<实例>`）、`wgmanager_fwd_wan_<实例>`、`wgmanager_fwd_lan_<实例>`；NAT 规则写入 `/etc/nftables.d/90-wgmanager-<实例>.nft`，链名 `wgmanager_snat_<实例>`。旧版固定段名（`wgmanager_rule` 等）与旧 SNAT 文件在首次保存 `wg0` 时自动清理。
+防火墙按实例生成独立段名：`wgmanager_rule_<实例>`、`wgmanager_zone_<实例>`（zone 名 `wgmanager_<实例>`，不启用 `masq`）、`wgmanager_fwd_wan_<实例>`、`wgmanager_fwd_lan_<实例>`、`wgmanager_fwd_lan2wg_<实例>`（LAN→wg，启用时总是创建，供 site-to-site 使用）；NAT 规则写入 `/etc/nftables.d/90-wgmanager-<实例>.nft`，链名 `wgmanager_snat_<实例>`，只对隧道网段出非 wg 接口的流量做 masquerade（r21 起不再用 zone masq，避免站点互访被 SNAT）。旧版固定段名（`wgmanager_rule` 等）与旧 SNAT 文件在首次保存 `wg0` 时自动清理。
 
 私钥只存在服务器端配置里，用于重新导出客户端配置；文件权限为 root 只读。
 
@@ -155,14 +159,14 @@ config client 'c_xxxxxxxx'
 | `list_instances` | 无 | 列出所有 WireGuard 实例（地址、端口、客户端数、运行状态） |
 | `create_instance` | `name` | 新建实例，自动分配网段与端口 |
 | `delete_instance` | `iface` | 删除实例及其客户端、防火墙段、NAT 规则 |
-| `status` | `iface` | 服务器运行状态 + 客户端列表（握手、流量） |
+| `status` | `iface` | 服务器运行状态 + 客户端列表（握手、流量、对端网段） |
 | `get_config` | `iface` | 读取服务器设置 |
 | `save_server` | `data`（含 `iface`） | 保存服务器设置并应用 |
-| `add_client` | `iface`、`name` | 新建客户端，返回配置文本 |
+| `add_client` | `iface`、`name`、`remote_subnets`（可选） | 新建客户端，返回配置文本 |
 | `del_client` | `iface`、`pubkey` | 删除客户端 |
 | `toggle_client` | `iface`、`pubkey`、`disabled` | 启用/禁用客户端 |
-| `update_client` | `iface`、`pubkey`、`name`、`allowed_ips`、`dns`、`expires` | 编辑客户端名称/分流/DNS/到期时间 |
-| `import_client` | `iface`、`config`、`name` | 从 `.conf` 文本导入客户端 |
+| `update_client` | `iface`、`pubkey`、`name`、`allowed_ips`、`dns`、`expires`、`remote_subnets` | 编辑客户端名称/分流/DNS/到期时间/客户端侧子网 |
+| `import_client` | `iface`、`config`、`name`、`remote_subnets`（可选） | 从 `.conf` 文本导入客户端 |
 | `export_client` | `iface`、`pubkey` | 返回客户端 `.conf` 文本 |
 | `export_backup` | `iface` | 导出该实例服务器与全部客户端配置（含私钥） |
 | `import_backup` | `iface`、`data` | 从 JSON 备份恢复到该实例，覆盖该实例现有客户端 |
@@ -186,8 +190,8 @@ ubus -v list luci.wgmanager
 方式二：单独安装 apk
 
 ```sh
-scp luci-app-wgmanager-1.0.0-r19.apk root@<设备IP>:/tmp/
-ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r19.apk'
+scp luci-app-wgmanager-1.0.0-r21.apk root@<设备IP>:/tmp/
+ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r21.apk'
 ```
 
 使用流程：
@@ -196,14 +200,16 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r19
 2. 填写监听端口、隧道地址、DNS、公网地址，按需开 NAT，保存并应用
 3. 输入客户端名称点「添加」，扫码或点「下载 .conf」保存配置到手机/电脑
 4. 需要分流时点客户端行的「编辑」，设置该客户端的 `AllowedIPs` 与 DNS
-5. 已有配置可用「导入配置」粘贴 `.conf` 直接纳管
-6. 页面每 15 秒自动刷新，握手时间与流量会自行更新
+5. 需要对端子网互通（site-to-site）时，在同一个「编辑」弹窗里填写「客户端侧子网」（如 `192.168.10.0/24`），对端路由器需开启转发并放行该网段
+6. 已有配置可用「导入配置」粘贴 `.conf` 直接纳管
+7. 页面每 15 秒自动刷新，握手时间与流量会自行更新
 
 ## 七、已知限制
 
 - 分流目前是“客户端级”的：每个客户端可单独设置 `AllowedIPs` 与 `DNS`，但不支持按域名/应用分流
 - 分流目前只处理 IPv4：客户端 `AllowedIPs` 支持 v6 写法但不做预设，隧道内 IPv6 仅用于直连访问隧道内地址
 - 已存在的客户端不会自动补发 IPv6 地址（地址在新增/导入时分配），需要时删除重建或重新导入
+- site-to-site 只负责服务端这一侧：客户端侧路由器需自行开启转发并在其 WireGuard 接口放行对应网段；同一实例内不同客户端声明的对端网段不能重叠，也不能与本机隧道网段或 LAN 网段重叠（保存时已做校验）
 - 无流量曲线，仅显示累计收发字节
 - 公网地址需手动填写；DDNS 场景需自己保持域名解析更新
 - 界面为简/英双语，按 LuCI 系统语言切换；系统语言为繁体时显示简体
@@ -231,7 +237,7 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r19
 2. 服务器多端口/多协议共存（WireGuard + AmneziaWG）—— **已评估，暂不做**：多端口需为同一实例额外开 nftables DNAT 入口（可行、零新依赖）；多协议需 `kmod-amneziawg` + `amneziawg-tools` + `luci-proto-amneziawg`，属第三方内核模块依赖，需随内核版本自行维护编译，暂不引入
 3. ~~简繁英多语言（po 化，改为 `luci-i18n-wgmanager-*` 分包）~~（r18 已完成简英双语，前端内置字典，不做繁体）
 4. ~~单元测试脚本（ucode 纯函数拆分 + host 侧测试）~~（r19 已完成）
-5. 服务端到客户端侧子网的路由（site-to-site）—— **已评估，暂缓**：需为每个客户端增加「客户端侧子网」，合并进服务端 peer 的 `allowed_ips` 并加路由，同时补 LAN→wg 转发；客户端侧仍需自行配置转发与 `AllowedIPs`，且存在多客户端子网重叠导致路由冲突的风险
+5. ~~服务端到客户端侧子网的路由（site-to-site）~~（r20 已完成：客户端可声明对端网段，写入 peer `allowed_ips` 并按 `route_allowed_ips` 自动建路由，同时补 LAN→wg 转发；对端路由器仍需自行开启转发并放行该网段）
 
 ## 九、开发注意事项
 
@@ -243,6 +249,24 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r19
 - 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
 
 ## 十、变更记录
+
+### 1.0.0-r21（站点互通保留源地址）
+
+- 修复：`wgmanager_<实例>` zone 不再启用 `masq`（固定写 `0`）。此前 zone masq 会让 fw4 对所有出 wg 接口的流量做 SNAT，导致 LAN→对端子网、以及客户端之间互访的源地址都被改写成服务器隧道地址 `10.8.0.1`
+- NAT 仍由 `/etc/nftables.d/90-wgmanager-<实例>.nft` 的自定义链承担：只对隧道网段出非 wg 接口的流量做 masquerade，客户端上网行为不变
+- `apply_firewall()` 去掉不再使用的 `nat` 参数；旧实例升级后在页面点一次「保存并应用」（或恢复备份）即完成迁移
+- 实测（同设备，NAT 开启）：`masq=1` 时从 `192.168.5.5` 发往 `192.168.10.1` 的包在 conntrack 中回程目的为 `10.8.0.1`（被 SNAT）；改为 `masq=0` 后回程目的恢复为 `192.168.5.5`（源地址保留）。隧道网段 `10.8.0.1` 出 `br-lan` 仍被 SNAT 为 `192.168.5.5`，自定义链 masquerade 规则保留
+
+### 1.0.0-r20（site-to-site：客户端侧子网）
+
+- 客户端编辑新增「客户端侧子网」：为单个客户端声明对端路由器后面的网段（逗号分隔，v4/v6 均可），写入该 peer 的 `allowed_ips`，并把 `route_allowed_ips` 置为 `1`，由 netifd 自动建立到该网段的路由
+- 支持多网段与双栈：如 `192.168.10.0/24,fd00:10::/64`，v4/v6 路由分别出现在 `ip route` 与 `ip -6 route`
+- 防火墙：保存/恢复时额外创建 `wgmanager_fwd_lan2wg_<实例>`（zone `lan` → zone `wgmanager_<实例>`），本机 LAN 可直接发起访问；删除实例时一并清理
+- 冲突校验（不通过则不落盘）：格式、自身条目重叠、与本机隧道网段/LAN 网段重叠、与其他客户端已声明的对端网段重叠；恢复备份时逐条校验，冲突则整份拒绝并提示具体客户端
+- `status` 返回每个客户端的 `remote_subnets`；列表「分流」列在客户端 `AllowedIPs` 下方追加「对端网段」
+- 备份/恢复包含 `remote_subnets`；修复对端 IPv6 子网被误当成客户端 v6 地址的问题（仅 `/128` 视为客户端地址）
+- 新增纯函数 `parse_cidr_list` / `valid_subnet_list` / `cidr4_net` / `cidr_overlap` / `subnets_conflict` / `list_overlap` / `remote_subnets_of`，单测从 62 项增至 91 项
+- 实测：声明 `192.168.10.0/24` 后 `ip route` 出现 `192.168.10.0/24 dev wg0 proto static`，`wg show wg0 allowed-ips` 同步；清空后路由回收。声明 `fd00:10::/64` 时 `ip -6 route` 出现对应条目。冲突场景（LAN、隧道 v4/v6、自身重叠、非法格式、其他客户端）均被拒绝且配置未变；`export_backup` → `import_backup` 往返保留对端网段
 
 ### 1.0.0-r19（纯函数拆分与单元测试）
 
@@ -390,4 +414,19 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r19
 - 临时实例测试：Endpoint 填 `2408:8207:1234:5678::1` 时客户端配置为 `Endpoint = [2408:8207:1234:5678::1]:51899`
 - 客户端双栈地址：`Address = 10.99.0.2/32, fd00:99::2/128`（隧道 v6 地址按压缩写法生成）
 - 本机 WAN 的 `wan6` 处于 `up: false`（无上游 IPv6），自动取 WAN IPv6 的分支无法在设备上实测
+
+### site-to-site 实测（r20，同设备）
+
+- `diag2` 声明 `192.168.10.0/24` 后：`allowed_ips='10.8.0.2/32' '192.168.10.0/24'`、`route_allowed_ips='1'`，`ip route` 出现 `192.168.10.0/24 dev wg0 proto static scope link`，`wg show wg0 allowed-ips` 同步
+- 另一个客户端声明 `fd00:10::/64` 后 `ip -6 route` 出现 `fd00:10::/64 dev wg0 proto static`；清空后 v6 路由与 `allowed_ips` 条目同时回收
+- 保存服务器后生成 `firewall.wgmanager_fwd_lan2wg_wg0`（src `lan` → dest `wgmanager_wg0`），`nft list ruleset` 中 `forward_lan` 出现 `jump accept_to_wgmanager_wg0`
+- 冲突校验实测：`192.168.5.0/24`（LAN）、`10.8.0.0/24`（隧道）、`fd00:8:0:0::/64`（v6 隧道）、`192.168.10.0/24,192.168.10.128/25`（自身重叠）、`bad`、`192.168.10.0`（缺掩码）、另一客户端重复声明，全部返回 `ok: false` 且 `uci` 内容未变
+- 备份往返：`export_backup` 含 `remote_subnets`，恢复后 2 个客户端与两条对端路由均还原；把备份中两个客户端的对端网段改成同一网段后恢复被拒绝，提示「客户端 底层：客户端侧子网与其他客户端声明的网段冲突」
+
+### 源地址保留实测（r21，同设备）
+
+- `masq=1`（r20 行为）：`src=192.168.5.5 dst=192.168.10.1` 的 UDP 包在 `/proc/net/nf_conntrack` 中回程为 `src=192.168.10.1 dst=10.8.0.1`，源地址被改写
+- `masq=0`（r21）：同样的包回程为 `src=192.168.10.1 dst=192.168.5.5`，源地址保留
+- `nft list chain inet fw4 srcnat_wgmanager_wg0` 由 `meta nfproto ipv4 fullcone` 变为空链；`wgmanager_snat_wg0` 的 `ip saddr 10.8.0.0/24 oifname != "wg0" masquerade` 保留，隧道网段出 `br-lan` 仍被 SNAT 为 `192.168.5.5`
+- 迁移：装 r21 后 `uci get firewall.wgmanager_zone_wg0.masq` 为 `1`，调用一次 `save_server` 后变为 `0`
 

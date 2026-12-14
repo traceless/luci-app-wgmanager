@@ -14,7 +14,7 @@ var callSave = rpc.declare({ object: 'luci.wgmanager', method: 'save_server', pa
 var callAdd = rpc.declare({ object: 'luci.wgmanager', method: 'add_client', params: [ 'iface', 'name' ] });
 var callDel = rpc.declare({ object: 'luci.wgmanager', method: 'del_client', params: [ 'iface', 'pubkey' ] });
 var callToggle = rpc.declare({ object: 'luci.wgmanager', method: 'toggle_client', params: [ 'iface', 'pubkey', 'disabled' ] });
-var callUpdate = rpc.declare({ object: 'luci.wgmanager', method: 'update_client', params: [ 'iface', 'pubkey', 'name', 'allowed_ips', 'dns', 'expires' ] });
+var callUpdate = rpc.declare({ object: 'luci.wgmanager', method: 'update_client', params: [ 'iface', 'pubkey', 'name', 'allowed_ips', 'dns', 'expires', 'remote_subnets' ] });
 var callImport = rpc.declare({ object: 'luci.wgmanager', method: 'import_client', params: [ 'iface', 'config', 'name' ] });
 var callExport = rpc.declare({ object: 'luci.wgmanager', method: 'export_client', params: [ 'iface', 'pubkey' ] });
 var callBackup = rpc.declare({ object: 'luci.wgmanager', method: 'export_backup', params: [ 'iface' ] });
@@ -350,6 +350,11 @@ return view.extend({
 				'type': 'date',
 				'value': p.expires ? fmtDate(p.expires) : ''
 			});
+			var remoteIn = E('input', {
+				'class': 'cbi-input-text',
+				'value': p.remote_subnets || '',
+				'placeholder': T('留空表示不启用，例如 192.168.10.0/24', 'Leave empty to disable, e.g. 192.168.10.0/24')
+			});
 			function preset(val) {
 				allowedIn.value = val;
 			}
@@ -376,6 +381,13 @@ return view.extend({
 					E('div', { 'class': 'cbi-value-field' }, [ dnsIn ])
 				]),
 				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, [ T('客户端侧子网', 'Client-side subnets') ]),
+					E('div', { 'class': 'cbi-value-field' }, [
+						remoteIn,
+						E('div', { 'class': 'cbi-value-description' }, [ T('填写对端路由器后面的网段，逗号分隔，v4/v6 均可；本机 LAN 可直接访问这些网段。对端路由器需自行开启转发并放行该网段', 'Subnets behind the remote router, comma separated, IPv4 or IPv6. Your LAN can then reach them; the remote router must enable forwarding and allow this subnet itself') ])
+					])
+				]),
+				E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title' }, [ T('到期时间', 'Expires') ]),
 					E('div', { 'class': 'cbi-value-field' }, [
 						expIn,
@@ -385,7 +397,7 @@ return view.extend({
 				E('div', { 'class': 'right' }, [
 					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ T('取消', 'Cancel') ]),
 					E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function() {
-						callUpdate(currentIface, p.pubkey, nameIn.value, allowedIn.value, dnsIn.value, dateToTs(expIn.value)).then(function(res) {
+						callUpdate(currentIface, p.pubkey, nameIn.value, allowedIn.value, dnsIn.value, dateToTs(expIn.value), remoteIn.value).then(function(res) {
 							if (!res || res.ok === false) {
 								notify((res && res.error) || T('保存失败', 'Save failed'), 'danger');
 								return;
@@ -523,7 +535,12 @@ return view.extend({
 				E('td', { 'class': 'td' }, [ p.name || '-' ]),
 				E('td', { 'class': 'td', 'style': 'white-space:pre-line;word-break:break-all' }, [ addrText(p) ]),
 				E('td', { 'class': 'td', 'style': 'font-size:12px;word-break:break-all;white-space:pre-line' }, [
-					(p.client_allowed_ips || '0.0.0.0/0').split(',').map(function(s) { return s.trim(); }).join('\n')
+					(p.client_allowed_ips || '0.0.0.0/0').split(',').map(function(s) { return s.trim(); }).join('\n'),
+					p.remote_subnets
+						? E('div', { 'style': 'margin-top:4px;color:#666' }, [
+							T('对端网段：', 'Remote subnets: ') + p.remote_subnets.split(',').map(function(s) { return s.trim(); }).join(', ')
+						])
+						: ''
 				]),
 				E('td', { 'class': 'td' }, [
 					E('span', {

@@ -228,6 +228,166 @@ export function ip_in_subnet(ip, cidr) {
 	return substr(ip, 0, length(prefix)) == prefix;
 }
 
+// ---- site-to-site：客户端侧子网（对端子网）----
+
+export function parse_cidr_list(s) {
+	let out = [];
+	if (type(s) != 'string')
+		return out;
+	for (let part in split(s, ',')) {
+		part = trim(part);
+		if (length(part))
+			push(out, part);
+	}
+	return out;
+}
+
+export function valid_subnet_list(s) {
+	if (s == null)
+		return true;
+	if (type(s) != 'string')
+		return false;
+	if (!length(trim(s)))
+		return true;
+	for (let part in split(s, ',')) {
+		part = trim(part);
+		if (!length(part))
+			return false;
+		if (index(part, ':') >= 0) {
+			if (!valid_cidr6(part))
+				return false;
+		}
+		else if (!valid_cidr4(part)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function ip4_int(addr) {
+	let m = match(addr, /^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$/);
+	if (!m)
+		return -1;
+	let v = 0;
+	for (let i = 1; i <= 4; i++) {
+		let n = int(m[i]);
+		if (n > 255)
+			return -1;
+		v = v * 256 + n;
+	}
+	return v;
+}
+
+export function cidr4_net(cidr) {
+	if (type(cidr) != 'string' || !valid_cidr4(cidr))
+		return '';
+	let p = split(cidr, '/');
+	let v = ip4_int(p[0]);
+	if (v < 0)
+		return '';
+	let bits = int(p[1]);
+	let block = 1;
+	for (let i = 0; i < 32 - bits; i++)
+		block *= 2;
+	let net = int(v / block) * block;
+	return int(net / 16777216) % 256 + '.' + int(net / 65536) % 256 + '.' +
+		int(net / 256) % 256 + '.' + net % 256 + '/' + bits;
+}
+
+function v6_hex128(cidr) {
+	let p = split(cidr, '/');
+	let g = v6_expand(p[0]);
+	if (length(g) != 8)
+		return '';
+	let out = '';
+	for (let seg in g) {
+		let h = lower_hex(seg);
+		while (length(h) < 4)
+			h = '0' + h;
+		out += h;
+	}
+	return out;
+}
+
+function hex_prefix_equal(a, b, bits) {
+	if (length(a) != 32 || length(b) != 32)
+		return false;
+	let full = int(bits / 4);
+	if (substr(a, 0, full) != substr(b, 0, full))
+		return false;
+	let rem = bits % 4;
+	if (rem == 0)
+		return true;
+	let va = index('0123456789abcdef', substr(a, full, 1));
+	let vb = index('0123456789abcdef', substr(b, full, 1));
+	if (va < 0 || vb < 0)
+		return false;
+	let div = 1;
+	for (let i = 0; i < 4 - rem; i++)
+		div *= 2;
+	return int(va / div) == int(vb / div);
+}
+
+export function cidr_overlap(a, b) {
+	if (type(a) != 'string' || type(b) != 'string')
+		return false;
+	let a6 = index(a, ':') >= 0, b6 = index(b, ':') >= 0;
+	if (a6 != b6)
+		return false;
+	if (a6) {
+		if (!valid_cidr6(a) || !valid_cidr6(b))
+			return false;
+		let ha = v6_hex128(a), hb = v6_hex128(b);
+		let pa = int(split(a, '/')[1]), pb = int(split(b, '/')[1]);
+		return hex_prefix_equal(ha, hb, pa < pb ? pa : pb);
+	}
+	if (!valid_cidr4(a) || !valid_cidr4(b))
+		return false;
+	let pa = int(split(a, '/')[1]), pb = int(split(b, '/')[1]);
+	let bits = pa < pb ? pa : pb;
+	let block = 1;
+	for (let i = 0; i < 32 - bits; i++)
+		block *= 2;
+	return int(ip4_int(split(a, '/')[0]) / block) == int(ip4_int(split(b, '/')[0]) / block);
+}
+
+export function subnets_conflict(lista, listb) {
+	for (let a in as_list(lista)) {
+		for (let b in as_list(listb)) {
+			if (cidr_overlap(trim('' + a), trim('' + b)))
+				return true;
+		}
+	}
+	return false;
+}
+
+export function list_overlap(list) {
+	let l = as_list(list);
+	for (let i = 0; i < length(l); i++) {
+		for (let j = i + 1; j < length(l); j++) {
+			if (cidr_overlap(trim('' + l[i]), trim('' + l[j])))
+				return true;
+		}
+	}
+	return false;
+}
+
+// 从 peer 的 allowed_ips 中剔除客户端自身地址，剩下的就是对端子网
+export function remote_subnets_of(allowed, host4, host6) {
+	let out = [];
+	for (let a in as_list(allowed)) {
+		a = trim('' + a);
+		if (!length(a))
+			continue;
+		if (length(host4) && a == host4 + '/32')
+			continue;
+		if (length(host6) && a == host6 + '/128')
+			continue;
+		push(out, a);
+	}
+	return join(',', out);
+}
+
 export function conf_field(text, key) {
 	for (let line in split(text, '\n')) {
 		let t = trim(line);

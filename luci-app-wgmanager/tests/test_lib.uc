@@ -103,6 +103,37 @@ eq(lib.iface_v6(iface), 'fd00:8::1/64', 'iface_v6 取 v6 地址');
 ok(lib.ip_used(peers, '10.8.0.2'), 'ip_used 命中');
 ok(!lib.ip_used(peers, '10.8.0.30'), 'ip_used 未占用');
 
+// ---- site-to-site：客户端侧子网 ----
+eq(lib.parse_cidr_list('192.168.10.0/24, fd00:10::/64'), [ '192.168.10.0/24', 'fd00:10::/64' ], 'parse_cidr_list 拆分并去空白');
+eq(lib.parse_cidr_list(''), [], 'parse_cidr_list 空串');
+eq(lib.parse_cidr_list(null), [], 'parse_cidr_list 非字符串');
+ok(lib.valid_subnet_list(''), 'valid_subnet_list 允许空');
+ok(lib.valid_subnet_list('192.168.10.0/24'), 'valid_subnet_list 单 v4');
+ok(lib.valid_subnet_list('192.168.10.0/24,fd00:10::/64'), 'valid_subnet_list 双栈');
+ok(!lib.valid_subnet_list('192.168.10.0/24,'), 'valid_subnet_list 尾逗号');
+ok(!lib.valid_subnet_list('192.168.10.0'), 'valid_subnet_list 缺掩码');
+eq(lib.cidr4_net('192.168.10.5/24'), '192.168.10.0/24', 'cidr4_net 归零主机位');
+eq(lib.cidr4_net('10.8.0.1/8'), '10.0.0.0/8', 'cidr4_net /8');
+eq(lib.cidr4_net('1.2.3.4/32'), '1.2.3.4/32', 'cidr4_net /32 原样');
+eq(lib.cidr4_net('bad'), '', 'cidr4_net 非法输入');
+ok(lib.cidr_overlap('192.168.10.0/24', '192.168.10.128/25'), 'cidr_overlap v4 包含');
+ok(lib.cidr_overlap('10.0.0.0/8', '10.9.0.0/16'), 'cidr_overlap v4 大段包含小段');
+ok(!lib.cidr_overlap('192.168.10.0/24', '192.168.11.0/24'), 'cidr_overlap v4 不相交');
+ok(lib.cidr_overlap('fd00:10::/64', 'fd00:10::1/128'), 'cidr_overlap v6 包含');
+ok(!lib.cidr_overlap('fd00:10::/64', 'fd00:11::/64'), 'cidr_overlap v6 不相交');
+ok(!lib.cidr_overlap('fd00:10::/63', 'fd00:11::/64'), 'cidr_overlap v6 前缀不同');
+ok(lib.cidr_overlap('fd00:10::/61', 'fd00:10:0:7::/128'), 'cidr_overlap v6 非 4 位对齐前缀（内）');
+ok(!lib.cidr_overlap('fd00:10::/61', 'fd00:10:0:8::/128'), 'cidr_overlap v6 非 4 位对齐前缀（外）');
+ok(!lib.cidr_overlap('192.168.10.0/24', 'fd00:10::/64'), 'cidr_overlap 跨协议不冲突');
+ok(!lib.cidr_overlap('bad', '192.168.10.0/24'), 'cidr_overlap 非法输入');
+ok(lib.subnets_conflict([ '192.168.10.0/24' ], [ '192.168.10.0/25' ]), 'subnets_conflict 命中');
+ok(!lib.subnets_conflict([ '192.168.10.0/24' ], [ '192.168.20.0/24' ]), 'subnets_conflict 不命中');
+ok(lib.list_overlap([ '10.0.0.0/8', '10.1.0.0/16' ]), 'list_overlap 检测内部重叠');
+ok(!lib.list_overlap([ '10.1.0.0/16', '10.2.0.0/16' ]), 'list_overlap 无重叠');
+eq(lib.remote_subnets_of([ '10.8.0.2/32', 'fd00:8::2/128', '192.168.10.0/24' ], '10.8.0.2', 'fd00:8::2'), '192.168.10.0/24', 'remote_subnets_of 剔除自身地址');
+eq(lib.remote_subnets_of([ '10.8.0.2/32' ], '10.8.0.2', ''), '', 'remote_subnets_of 仅自身地址');
+eq(lib.remote_subnets_of([ '10.8.0.2/32', '10.8.0.0/24' ], '10.8.0.2', ''), '10.8.0.0/24', 'remote_subnets_of 保留同前缀子网');
+
 // ---- 实例网段与端口分配 ----
 eq(lib.next_free_subnet([]), '10.8.0.1/24', 'next_free_subnet 空环境取 10.8');
 eq(lib.next_free_subnet([

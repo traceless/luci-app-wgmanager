@@ -9,7 +9,8 @@ import { as_list, first_item, ip_only, client_expires, valid_cidr4, valid_cidr6,
 	v6_expand, lower_hex, v6_host, v6_prefix4, subnet6_of, v6_client_addr,
 	iface_v4, iface_v6, valid_iface_name, sanitize_name, valid_allowed_list,
 	ip_in_subnet, conf_field, next_client_ip, next_client_ip6, ip_used,
-	next_free_subnet, next_free_port } from './wgmanager_lib.uc';
+	next_free_subnet, next_free_port, parse_cidr_list, valid_subnet_list,
+	subnets_conflict, list_overlap, remote_subnets_of } from './wgmanager_lib.uc';
 
 const WG_IFACE = 'wg0';
 const NET = 'network';
@@ -224,6 +225,97 @@ function wan_ip() {
 	return ip;
 }
 
+// 取接口当前地址（带前缀），用于判断客户端侧子网是否与本机网段冲突
+function iface_cidrs(name) {
+	let out = [];
+	let raw = run('ubus call network.interface.' + name + ' status');
+	if (!length(raw))
+		return out;
+	let j;
+	try {
+		j = json(raw);
+	} catch (e) {
+		return out;
+	}
+	for (let a in j['ipv4-address'] || []) {
+		if (type(a) == 'object' && a.address)
+			push(out, a.address + '/' + (a.mask != null ? a.mask : '32'));
+	}
+	for (let a in j['ipv6-address'] || []) {
+		if (type(a) != 'object' || !a.address)
+			continue;
+		if (substr(a.address, 0, 4) == 'fe80')
+			continue;
+		push(out, a.address + '/' + (a.mask != null ? a.mask : '128'));
+	}
+	return out;
+}
+
+// 客户端自身的隧道地址（优先元数据，兼容旧数据从 allowed_ips 推断）
+function client_hosts(p, s) {
+	let host4 = s != null && s.sec.address ? s.sec.address : '';
+	let host6 = s != null && s.sec.address6 ? s.sec.address6 : '';
+	if (!length(host4))
+		host4 = ip_only(first_item(p.sec.allowed_ips));
+	if (!length(host6)) {
+		for (let a in as_list(p.sec.allowed_ips)) {
+			if (index(a, ':') >= 0 && split(a, '/')[1] == '128') {
+				host6 = v6_host(a);
+				break;
+			}
+		}
+	}
+	return { host4: host4, host6: host6 };
+}
+
+// 服务端 peer 的 allowed_ips = 客户端隧道地址 + 客户端侧子网
+function peer_allowed(host4, host6, raw) {
+	let out = [];
+	if (length(host4))
+		push(out, host4 + '/32');
+	if (length(host6))
+		push(out, host6 + '/128');
+	for (let s in parse_cidr_list(raw))
+		push(out, s);
+	return out;
+}
+
+// 校验客户端侧子网：格式、内部重叠、本机隧道/LAN 网段、其他客户端已声明的网段
+function subnet_error(c, iface, raw, exclude_pub, extra, skip_peers) {
+	let list = parse_cidr_list(raw);
+	if (!length(list))
+		return '';
+	if (!valid_subnet_list(raw))
+		return '客户端侧子网格式无效，例如 192.168.10.0/24,fd00:10::/64';
+	if (list_overlap(list))
+		return '客户端侧子网之间存在重叠';
+	let local = [];
+	for (let a in [ iface_v4(iface), iface_v6(iface) ]) {
+		if (length(a))
+			push(local, a);
+	}
+	for (let a in iface_cidrs('lan'))
+		push(local, a);
+	if (subnets_conflict(list, local))
+		return '客户端侧子网与本机隧道网段或 LAN 网段冲突';
+	if (!skip_peers) {
+		for (let p in peers_of(c, iface.name)) {
+			let pub = p.sec.public_key ? p.sec.public_key : '';
+			if (length(exclude_pub) && pub == exclude_pub)
+				continue;
+			let h = client_hosts(p, secret_of(c, iface.name, pub));
+			let other = parse_cidr_list(remote_subnets_of(p.sec.allowed_ips, h.host4, h.host6));
+			if (subnets_conflict(list, other))
+				return '客户端侧子网与其他客户端声明的网段冲突';
+		}
+	}
+	for (let e in as_list(extra)) {
+		if (subnets_conflict(list, parse_cidr_list(e)))
+			return '客户端侧子网与其他客户端声明的网段冲突';
+	}
+	return '';
+}
+
 function subnet_of(cidr) {
 	let out = run('ipcalc.sh ' + cidr);
 	let m = match(out, /NETWORK=([0-9.]+)/);
@@ -340,7 +432,7 @@ function rpc_status(args) {
 		let leased = '', leased6 = '';
 		for (let a in ips) {
 			if (index(a, ':') >= 0) {
-				if (!length(leased6))
+				if (!length(leased6) && split(a, '/')[1] == '128')
 					leased6 = v6_host(a);
 			}
 			else if (!length(leased)) {
@@ -361,7 +453,8 @@ function rpc_status(args) {
 			expires: exp,
 			expired: exp > 0 && exp <= now,
 			client_allowed_ips: sc != null && sc.sec.client_allowed_ips ? sc.sec.client_allowed_ips : '0.0.0.0/0',
-			client_dns: sc != null && sc.sec.client_dns ? sc.sec.client_dns : ''
+			client_dns: sc != null && sc.sec.client_dns ? sc.sec.client_dns : '',
+			remote_subnets: remote_subnets_of(p.sec.allowed_ips, leased, leased6)
 		});
 	}
 
@@ -407,12 +500,13 @@ function rpc_get_config(args) {
 	};
 }
 
-function apply_firewall(c, name, enabled, nat, port) {
+function apply_firewall(c, name, enabled, port) {
 	let rule = 'wgmanager_rule_' + name;
 	let zone = 'wgmanager_zone_' + name;
 	let zname = 'wgmanager_' + name;
 	let fwd_wan = 'wgmanager_fwd_wan_' + name;
 	let fwd_lan = 'wgmanager_fwd_lan_' + name;
+	let fwd_l2wg = 'wgmanager_fwd_lan2wg_' + name;
 	if (enabled) {
 		c.set(FW, rule, 'rule');
 		c.set(FW, rule, 'name', 'Allow-WireGuard-' + name);
@@ -426,7 +520,9 @@ function apply_firewall(c, name, enabled, nat, port) {
 		c.set(FW, zone, 'input', 'ACCEPT');
 		c.set(FW, zone, 'output', 'ACCEPT');
 		c.set(FW, zone, 'forward', 'ACCEPT');
-		c.set(FW, zone, 'masq', nat ? '1' : '0');
+		// NAT 由 /etc/nftables.d 的自定义链按隧道网段处理；
+		// zone masq 会 SNAT 所有出 wg 的流量（含站点互访），这里固定关闭
+		c.set(FW, zone, 'masq', '0');
 		c.set(FW, zone, 'network', [ name ]);
 
 		c.set(FW, fwd_wan, 'forwarding');
@@ -436,9 +532,14 @@ function apply_firewall(c, name, enabled, nat, port) {
 		c.set(FW, fwd_lan, 'forwarding');
 		c.set(FW, fwd_lan, 'src', zname);
 		c.set(FW, fwd_lan, 'dest', 'lan');
+
+		// 本机 LAN 主动访问客户端侧子网（site-to-site）
+		c.set(FW, fwd_l2wg, 'forwarding');
+		c.set(FW, fwd_l2wg, 'src', 'lan');
+		c.set(FW, fwd_l2wg, 'dest', zname);
 	}
 	else {
-		let dels = [ rule, zone, fwd_wan, fwd_lan ];
+		let dels = [ rule, zone, fwd_wan, fwd_lan, fwd_l2wg ];
 		for (let sname in dels) {
 			try {
 				c.delete(FW, sname);
@@ -446,7 +547,8 @@ function apply_firewall(c, name, enabled, nat, port) {
 		}
 	}
 	if (name == WG_IFACE) {
-		let legacy = [ 'wgmanager_rule', 'wgmanager_zone', 'wgmanager_fwd_wan', 'wgmanager_fwd_lan' ];
+		let legacy = [ 'wgmanager_rule', 'wgmanager_zone', 'wgmanager_fwd_wan', 'wgmanager_fwd_lan',
+			'wgmanager_fwd_lan2wg' ];
 		for (let sname in legacy) {
 			try {
 				c.delete(FW, sname);
@@ -536,7 +638,7 @@ function rpc_save_server(args) {
 	c.set(META, msid, 'endpoint', endpoint);
 	c.set(META, msid, 'nat', nat ? '1' : '0');
 
-	apply_firewall(c, name, enabled, nat, port);
+	apply_firewall(c, name, enabled, port);
 
 	c.commit(NET);
 	c.commit(META);
@@ -574,14 +676,19 @@ function rpc_add_client(args) {
 	if (!length(name))
 		name = 'client-' + ip;
 
+	let remote = trim(args != null && args.remote_subnets != null ? '' + args.remote_subnets : '');
+	let err = subnet_error(c, iface, remote, '', '', false);
+	if (length(err))
+		fail(err);
+
 	let sid = c.add(NET, 'wireguard_' + iface.name);
 	if (type(sid) != 'string' || !length(sid))
 		fail('写入客户端失败');
 
 	c.set(NET, sid, 'description', name);
 	c.set(NET, sid, 'public_key', pub);
-	c.set(NET, sid, 'allowed_ips', length(ip6) ? [ ip + '/32', ip6 + '/128' ] : [ ip + '/32' ]);
-	c.set(NET, sid, 'route_allowed_ips', '0');
+	c.set(NET, sid, 'allowed_ips', peer_allowed(ip, ip6, remote));
+	c.set(NET, sid, 'route_allowed_ips', '1');
 	c.set(NET, sid, 'persistent_keepalive', '25');
 	if (length(psk))
 		c.set(NET, sid, 'preshared_key', psk);
@@ -695,10 +802,18 @@ function rpc_update_client(args) {
 		fail('到期时间格式无效');
 	let expires = length(exp_raw) ? int(exp_raw) : 0;
 
+	let remote = trim(args.remote_subnets != null ? '' + args.remote_subnets : '');
+	let err = subnet_error(c, iface, remote, pub, '', false);
+	if (length(err))
+		fail(err);
+
 	if (length(name)) {
 		c.set(NET, p.name, 'description', name);
 		c.set(META, s.name, 'name', name);
 	}
+	let hosts = client_hosts(p, s);
+	c.set(NET, p.name, 'allowed_ips', peer_allowed(hosts.host4, hosts.host6, remote));
+	c.set(NET, p.name, 'route_allowed_ips', '1');
 	c.set(META, s.name, 'interface', iface.name);
 	c.set(META, s.name, 'client_allowed_ips', ips);
 	c.set(META, s.name, 'client_dns', dns);
@@ -711,8 +826,8 @@ function rpc_update_client(args) {
 	c.commit(NET);
 	c.commit(META);
 
-	if (expires > 0 && expires <= now)
-		run('ifup ' + iface.name);
+	// allowed_ips 可能变化（客户端侧子网），需要重配接口才能下发路由
+	run('ifup ' + iface.name);
 
 	respond({ ok: true, config: build_client_conf(c, iface.name, pub) });
 }
@@ -824,13 +939,18 @@ function rpc_import_client(args) {
 	if (!length(name))
 		name = 'imported-' + ip;
 
+	let remote = trim(args.remote_subnets != null ? '' + args.remote_subnets : '');
+	let err = subnet_error(c, iface, remote, '', '', false);
+	if (length(err))
+		fail(err);
+
 	let sid = c.add(NET, 'wireguard_' + iface.name);
 	if (type(sid) != 'string' || !length(sid))
 		fail('写入客户端失败');
 	c.set(NET, sid, 'description', name);
 	c.set(NET, sid, 'public_key', pub);
-	c.set(NET, sid, 'allowed_ips', length(ip6) ? [ ip + '/32', ip6 + '/128' ] : [ ip + '/32' ]);
-	c.set(NET, sid, 'route_allowed_ips', '0');
+	c.set(NET, sid, 'allowed_ips', peer_allowed(ip, ip6, remote));
+	c.set(NET, sid, 'route_allowed_ips', '1');
 	c.set(NET, sid, 'persistent_keepalive', '25');
 	if (length(psk))
 		c.set(NET, sid, 'preshared_key', psk);
@@ -877,7 +997,7 @@ function rpc_export_backup(args) {
 		let cip6 = s != null && s.sec.address6 ? s.sec.address6 : '';
 		if (!length(cip6)) {
 			for (let a in as_list(p.sec.allowed_ips)) {
-				if (index(a, ':') >= 0) {
+				if (index(a, ':') >= 0 && split(a, '/')[1] == '128') {
 					cip6 = v6_host(a);
 					break;
 				}
@@ -893,6 +1013,7 @@ function rpc_export_backup(args) {
 			expires: s != null ? client_expires(s.sec) : 0,
 			client_allowed_ips: s != null && s.sec.client_allowed_ips ? s.sec.client_allowed_ips : '0.0.0.0/0',
 			client_dns: s != null && s.sec.client_dns ? s.sec.client_dns : '',
+			remote_subnets: remote_subnets_of(p.sec.allowed_ips, cip, cip6),
 			disabled: p.sec.disabled == '1'
 		});
 	}
@@ -1021,6 +1142,8 @@ function rpc_import_backup(args) {
 	let clients = type(bk.clients) == 'array' ? bk.clients : [];
 	let count = 0;
 	let now = now_ts();
+	let used = [];
+	let iface_ref = { name: name, sec: { addresses: length(addr6b) ? [ addr, addr6b ] : [ addr ] } };
 	for (let cl in clients) {
 		if (type(cl) != 'object')
 			continue;
@@ -1054,14 +1177,18 @@ function rpc_import_backup(args) {
 		if (cl.expires != null && match('' + cl.expires, /^[0-9]+$/))
 			cexp = int(cl.expires);
 		let cdis = cl.disabled == true || cl.disabled == '1' || cl.disabled == 1;
+		let cremote = cl.remote_subnets != null ? trim('' + cl.remote_subnets) : '';
+		let cerr = subnet_error(c, iface_ref, cremote, '', used, true);
+		if (length(cerr))
+			fail('客户端 ' + cname + '：' + cerr);
 
 		let sid = c.add(NET, 'wireguard_' + name);
 		if (type(sid) != 'string' || !length(sid))
 			fail('恢复客户端失败');
 		c.set(NET, sid, 'description', cname);
 		c.set(NET, sid, 'public_key', cpk);
-		c.set(NET, sid, 'allowed_ips', length(cip6) ? [ cip + '/32', cip6 + '/128' ] : [ cip + '/32' ]);
-		c.set(NET, sid, 'route_allowed_ips', '0');
+		c.set(NET, sid, 'allowed_ips', peer_allowed(cip, cip6, cremote));
+		c.set(NET, sid, 'route_allowed_ips', '1');
 		c.set(NET, sid, 'persistent_keepalive', '25');
 		if (length(cpsk))
 			c.set(NET, sid, 'preshared_key', cpsk);
@@ -1084,10 +1211,12 @@ function rpc_import_backup(args) {
 			c.set(META, secret, 'expires', '' + cexp);
 		if (length(cpsk))
 			c.set(META, secret, 'preshared_key', cpsk);
+		if (length(cremote))
+			push(used, cremote);
 		count++;
 	}
 
-	apply_firewall(c, name, enabled, nat, port);
+	apply_firewall(c, name, enabled, port);
 	snat_sync(name, subnet_of(addr), subnet6_of(addr6b), enabled && nat);
 
 	c.commit(NET);
@@ -1206,10 +1335,12 @@ function rpc_delete_instance(args) {
 		'wgmanager_rule_' + name,
 		'wgmanager_zone_' + name,
 		'wgmanager_fwd_wan_' + name,
-		'wgmanager_fwd_lan_' + name
+		'wgmanager_fwd_lan_' + name,
+		'wgmanager_fwd_lan2wg_' + name
 	];
 	if (name == WG_IFACE)
-		push(ids, 'wgmanager_rule', 'wgmanager_zone', 'wgmanager_fwd_wan', 'wgmanager_fwd_lan');
+		push(ids, 'wgmanager_rule', 'wgmanager_zone', 'wgmanager_fwd_wan', 'wgmanager_fwd_lan',
+			'wgmanager_fwd_lan2wg');
 	for (let sname in ids) {
 		try {
 			c.delete(FW, sname);
