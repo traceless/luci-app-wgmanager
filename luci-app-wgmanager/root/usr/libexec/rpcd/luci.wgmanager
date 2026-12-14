@@ -1,0 +1,24 @@
+#!/bin/sh
+# rpcd dispatcher for luci-app-wgmanager
+# Usage: luci.wgmanager list | luci.wgmanager call <method>
+
+case "$1" in
+	list)
+		cat <<'EOF'
+{
+	"status": {},
+	"get_config": {},
+	"save_server": { "data": {} },
+	"add_client": { "name": "" },
+	"del_client": { "pubkey": "" },
+	"toggle_client": { "pubkey": "", "disabled": false },
+	"update_client": { "pubkey": "", "name": "", "allowed_ips": "", "dns": "" },
+	"import_client": { "config": "", "name": "" },
+	"export_client": { "pubkey": "" }
+}
+EOF
+	;;
+	call)
+		exec ucode /usr/share/wgmanager/wgmanager.uc "$2"
+	;;
+esac

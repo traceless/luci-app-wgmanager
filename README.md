@@ -1,0 +1,259 @@
+# luci-app-wgmanager
+
+类似 wg-easy 的 WireGuard 服务端管理插件，原生 LuCI 实现，零额外常驻进程。
+
+- 版本：1.0.0-r6
+- 源码目录：`luci-app-wgmanager/`
+- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r6.apk`（约 10KB）
+- 菜单入口：网络 → WireGuard 管理
+- 许可证：Apache-2.0
+
+## 零、在固件源码树中引入
+
+作为 feed 引入（推荐，便于跟随更新）：
+
+```sh
+echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.default
+./scripts/feeds update wgwebui
+./scripts/feeds install luci-app-wgmanager
+```
+
+或直接把 `luci-app-wgmanager/` 复制到固件源码树的 `package/` 下。
+
+## 一、整体架构
+
+```
+浏览器
+  └─ LuCI 页面 (overview.js, JS)
+       └─ ubus (rpcd)
+            └─ /usr/libexec/rpcd/luci.wgmanager  (shell 分发)
+                 └─ /usr/share/wgmanager/wgmanager.uc  (业务逻辑)
+                      ├─ uci 读写 /etc/config/network   (接口/peer)
+                      ├─ uci 读写 /etc/config/wgmanager  (元数据/客户端私钥)
+                      ├─ uci 读写 /etc/config/firewall   (放行规则/区域/转发)
+                      ├─ wg genkey / genpsk / pubkey     (密钥)
+                      ├─ wg show <if> dump               (运行状态)
+                      └─ ifup / fw4 reload               (应用配置)
+```
+
+设计原则：
+
+1. 不引入新守护进程，后端按需由 rpcd 拉起，空闲内存占用为 0。
+2. 运行时配置写进 `/etc/config/network` 的标准 `proto wireguard`，与官方 `luci-proto-wireguard` 页面共存、互不冲突。
+3. 密钥与元数据单独存 `/etc/config/wgmanager`，随 sysupgrade 一起备份。
+
+## 二、已实现功能
+
+### 服务器
+
+| 功能 | 说明 |
+|---|---|
+| 启用/停用 | 对应接口 `disabled` |
+| 监听端口 | UDP，默认 51820 |
+| 隧道地址 | CIDR 格式，默认 `10.8.0.1/24`，校验网段合法性 |
+| 客户端 DNS | 下发到客户端配置，可留空 |
+| 公网地址 | 客户端 Endpoint 使用，可填 IP 或 DDNS 域名，留空取 WAN IP |
+| MTU | 可选，576–1500 |
+| NAT | 开启后客户端可经本机访问互联网（zone masq） |
+
+首次保存时自动完成：创建 `wg0` 接口、生成服务器私钥、放行 UDP 端口、创建 `wgmanager` 防火墙区域与 wg→wan、wg→lan 转发。
+
+### 客户端
+
+| 功能 | 说明 |
+|---|---|
+| 添加 | 自动生成密钥对 + 预共享密钥，自动分配隧道地址（2–254） |
+| 启用/禁用 | 保留配置，只切换 `disabled` |
+| 删除 | 同时清理运行时 peer 与私钥记录 |
+| 二维码 | 前端 `uqr` 渲染 SVG，手机 WireGuard App 扫码即用 |
+| 配置导出 | 弹窗显示完整 `.conf` 文本，并提供「下载 .conf」按钮 |
+| 配置导入 | 粘贴客户端 `.conf`，自动解析私钥/地址/DNS/AllowedIPs 并创建 peer |
+| 客户端编辑 | 修改名称、客户端 `AllowedIPs`（全局 / 仅隧道 / 内网+隧道 / 自定义）、单独 DNS |
+
+### 状态
+
+| 字段 | 来源 |
+|---|---|
+| 在线/离线 | 最近握手时间 180 秒内视为在线 |
+| 最近握手 | `wg show dump` 第 5 列 |
+| 接收/发送 | `wg show dump` 第 6、7 列，前端做单位换算 |
+| 自动刷新 | 前端每 15 秒轮询一次状态，无需手动刷新页面 |
+
+## 三、依赖
+
+| 依赖 | 用途 |
+|---|---|
+| `luci-base` | LuCI 框架 |
+| `luci-lib-uqr` | 客户端配置二维码渲染 |
+| `wireguard-tools` | `wg genkey`/`genpsk`/`pubkey`/`show` |
+| `kmod-wireguard` | 内核 WireGuard 模块 |
+| `ucode` + `ucode-mod-fs` + `ucode-mod-uci` | 后端脚本、进程调用、UCI 读写 |
+
+额外隐式依赖（系统已有）：`rpcd`、`firewall4`/`nftables`、`ubus`、`netifd`。
+
+## 四、配置文件与数据结构
+
+### /etc/config/network
+
+```
+config interface 'wg0'
+	option proto 'wireguard'
+	option private_key '...'
+	option listen_port '51820'
+	list addresses '10.8.0.1/24'
+
+config wireguard_wg0
+	option description 'phone'
+	option public_key '...'
+	option preshared_key '...'
+	list allowed_ips '10.8.0.2/32'
+	option route_allowed_ips '0'
+	option persistent_keepalive '25'
+```
+
+### /etc/config/wgmanager
+
+```
+config server 'server'
+	option interface 'wg0'
+	option dns '1.1.1.1'
+	option endpoint 'example.com'
+	option nat '1'
+
+config client 'c_xxxxxxxx'
+	option name 'phone'
+	option public_key '...'
+	option private_key '...'
+	option preshared_key '...'
+	option address '10.8.0.2'
+```
+
+私钥只存在服务器端配置里，用于重新导出客户端配置；文件权限为 root 只读。
+
+## 五、RPC 接口
+
+| 方法 | 参数 | 说明 |
+|---|---|---|
+| `status` | 无 | 服务器运行状态 + 客户端列表（握手、流量） |
+| `get_config` | 无 | 读取服务器设置 |
+| `save_server` | `data` | 保存服务器设置并应用 |
+| `add_client` | `name` | 新建客户端，返回配置文本 |
+| `del_client` | `pubkey` | 删除客户端 |
+| `toggle_client` | `pubkey`、`disabled` | 启用/禁用客户端 |
+| `update_client` | `pubkey`、`name`、`allowed_ips`、`dns` | 编辑客户端名称/分流/DNS |
+| `import_client` | `config`、`name` | 从 `.conf` 文本导入客户端 |
+| `export_client` | `pubkey` | 返回客户端 `.conf` 文本 |
+
+调试命令：
+
+```sh
+ubus call luci.wgmanager status
+ubus call luci.wgmanager get_config
+ubus -v list luci.wgmanager
+```
+
+## 六、安装与使用
+
+方式一：整包刷机（已加入 `.config`，随固件一起安装）
+
+方式二：单独安装 apk
+
+```sh
+scp luci-app-wgmanager-1.0.0-r6.apk root@<设备IP>:/tmp/
+ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r6.apk'
+```
+
+使用流程：
+
+1. 打开「网络 → WireGuard 管理」
+2. 填写监听端口、隧道地址、DNS、公网地址，按需开 NAT，保存并应用
+3. 输入客户端名称点「添加」，扫码或点「下载 .conf」保存配置到手机/电脑
+4. 需要分流时点客户端行的「编辑」，设置该客户端的 `AllowedIPs` 与 DNS
+5. 已有配置可用「导入配置」粘贴 `.conf` 直接纳管
+6. 页面每 15 秒自动刷新，握手时间与流量会自行更新
+
+## 七、已知限制
+
+- 分流目前是“客户端级”的：每个客户端可单独设置 `AllowedIPs` 与 `DNS`，但不支持按域名/应用分流
+- 不支持 IPv6 隧道
+- 单服务器实例，固定管理 `wg0`
+- 无流量曲线、无客户端到期时间
+- 公网地址需手动填写；DDNS 场景需自己保持域名解析更新
+
+## 八、后续开发计划
+
+### P1（体验完善）
+
+1. ~~客户端详情编辑：改名、改分流网段（`AllowedIPs` 自定义）、改 DNS~~（r5 已完成）
+2. 服务器配置备份/恢复（导出整份 `network`/`wgmanager` 相关配置并支持回填；单客户端 `.conf` 导入已在 r6 完成）
+3. ~~二维码弹窗增加下载 `.conf` 文件~~（r5 已完成）
+4. 服务端公钥展示与复制
+5. ~~页面自动刷新（15 秒轮询）~~（r5 已完成）
+
+### P2（功能增强）
+
+1. 支持多 WireGuard 实例（wg0/wg1…），可切换管理对象
+2. IPv6 隧道地址与双栈客户端
+3. 客户端到期时间/流量配额，超限自动禁用
+4. 流量曲线（基于 rrdtool 或轻量自绘，避免引入 collectd）
+5. 与 DDNS 联动：自动把解析域名写入 Endpoint
+6. ~~二维码页面支持 WireGuard 官方 App 的 `.conf` 文件分享~~（r5 已完成，改为下载按钮）
+
+### P3（可选）
+
+1. 客户端按需放行局域网访问（`route_allowed_ips` 与防火墙联动）
+2. 服务器多端口/多协议共存（WireGuard + AmneziaWG）
+3. 简繁英多语言（po 化，改为 `luci-i18n-wgmanager-*` 分包）
+4. 单元测试脚本（ucode 纯函数拆分 + host 侧测试）
+
+## 九、开发注意事项
+
+- apk 包管理器要求版本号不带连字符，`PKG_VERSION` 只用数字和点
+- 修改 feed 内文件会在 `scripts/feeds update` 时被覆盖；本仓库作为 feed 引入后，`feeds/wgwebui/` 下的内容同样会被覆盖，改动应回到本仓库提交
+- ucode 后端改动后需 `/etc/init.d/rpcd reload` 才会生效
+- 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
+
+## 十、变更记录
+
+### 1.0.0-r6（配置导入）
+
+- 新增 `import_client`：粘贴客户端 `.conf` 文本即可导入，复用原 PrivateKey/PresharedKey/Address
+- 导入逻辑：解析 `[Interface]`/`[Peer]` 段，校验密钥格式与公钥是否重复；配置里的 `Address` 若落在隧道子网且未被占用则沿用，否则自动分配；`AllowedIPs`/`DNS` 写入元数据作为该客户端的分流设置
+- 修复：ucode 正则字符类中 `[^\n\r]` 被解释为“排除字母 n 和 r”，导致密钥只匹配到前几个字符、误报“PrivateKey 无效”；改为按行查找 `key = value` 解析
+- 实测：导入后地址 `10.8.0.9`、`AllowedIPs = 192.168.5.0/24,10.8.0.0/24`、`DNS = 223.5.5.5` 均正确落盘与导出
+
+### 1.0.0-r5（客户端编辑与分流、下载配置、自动刷新）
+
+- 新增 `update_client`：编辑客户端名称、客户端级 `AllowedIPs`（分流）、客户端级 `DNS`，保存后即时返回新配置，无需重启接口
+- 新增客户端级元数据字段 `client_allowed_ips` / `client_dns`，导出时优先于全局 DNS 与 `0.0.0.0/0`
+- 前端：客户端行增加「编辑」按钮，弹窗内提供「全局代理 / 仅隧道网段 / 内网+隧道」预设
+- 前端：二维码弹窗增加「下载 .conf」按钮（`data:` URL，浏览器直接保存）
+- 前端：`poll.add(..., 15)` 每 15 秒自动刷新状态与客户端列表，握手/流量/在线状态实时更新
+
+
+
+- 修复：`rpc.declare` 的 `expect` 参数会只保留指定字段，`status` 声明了 `expect: { peers: [] }` 导致前端拿到的是数组而不是完整状态对象，表现为“服务器状态显示未启用、客户端列表为空”
+- 改进：服务器状态行改为动态节点，保存/刷新时同步更新，不再需要整页刷新
+- 改进：状态获取失败时弹出错误通知，便于定位
+
+### 1.0.0-r4（旁路由上网修复）
+
+- 问题：客户端能连上但无法上网。原因是设备作旁路由时，客户端流量源地址为 `10.8.0.x`，直接发往上游网关（`192.168.5.1`），上游无回程路由
+- 修复：勾选 NAT 时，额外生成 `/etc/nftables.d/90-wgmanager.nft`，在 postrouting 对隧道网段做 masquerade（`oifname != wg0`），覆盖旁路由与普通路由两种场景；取消 NAT 或停用服务时自动删除该文件
+- 验证：`nft list ruleset` 可见 `chain wgmanager_snat` 与 masquerade 规则
+
+### 实测记录（2026-12-14，CMCC XR30 NAND）
+
+- 服务器：`wg0` 建立，`10.8.0.1/24`，UDP 51820 监听，nft 放行规则与 `wgmanager` 区域生效
+- 客户端：3 个客户端密钥与内核 peer 一致（私钥推导公钥比对通过），地址 10.8.0.2–4 无冲突
+- 握手：`diag2` 客户端实际连入，`latest handshake: 48 seconds ago`，`transfer: 7.52 KiB received, 2.23 KiB sent`，数据面正常
+- 环境注意：设备 WAN 未获取 IPv4，外网访问需在上级路由把 UDP 51820 转发到本机
+
+### 1.0.0-r2（设备实测通过）
+
+- 修复：ucode 不存在 `string()` 函数，`save_server` 调用即崩溃（改用字符串拼接）
+- 修复：`/etc/config/wgmanager` 不存在时 UCI 写入静默失败，导致客户端私钥与服务器元数据丢失、无法导出配置；现在后端会自动创建该文件，包内也随带一份
+- 改进：未填写公网地址且 WAN 无 IPv4 时，Endpoint 回退到 LAN IP，便于内网先验证
+- 实测通过的方法：`status`、`get_config`、`save_server`、`add_client`、`del_client`、`toggle_client`、`export_client`
+- 实测结果：`wg0` 正常建立、UDP 51820 监听、peer 正确下发、启停与导出正常
+
