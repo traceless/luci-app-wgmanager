@@ -3,13 +3,13 @@
 		"description": "Grant access to WireGuard Manager",
 		"read": {
 			"ubus": {
-				"luci.wgmanager": [ "status", "get_config", "export_client" ]
+				"luci.wgmanager": [ "status", "get_config", "export_client", "export_backup" ]
 			},
 			"uci": [ "network", "wgmanager" ]
 		},
 		"write": {
 			"ubus": {
-				"luci.wgmanager": [ "save_server", "add_client", "del_client", "toggle_client", "update_client", "import_client" ]
+				"luci.wgmanager": [ "save_server", "add_client", "del_client", "toggle_client", "update_client", "import_client", "import_backup" ]
 			},
 			"uci": [ "network", "wgmanager", "firewall" ]
 		}

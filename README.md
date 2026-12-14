@@ -2,9 +2,9 @@
 
 类似 wg-easy 的 WireGuard 服务端管理插件，原生 LuCI 实现，零额外常驻进程。
 
-- 版本：1.0.0-r6
+- 版本：1.0.0-r8
 - 源码目录：`luci-app-wgmanager/`
-- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r6.apk`（约 10KB）
+- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r8.apk`（约 12KB）
 - 菜单入口：网络 → WireGuard 管理
 - 许可证：Apache-2.0
 
@@ -55,6 +55,8 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 公网地址 | 客户端 Endpoint 使用，可填 IP 或 DDNS 域名，留空取 WAN IP |
 | MTU | 可选，576–1500 |
 | NAT | 开启后客户端可经本机访问互联网（zone masq） |
+| 服务端公钥 | 状态区展示，支持一键复制 |
+| 配置备份 / 恢复 | 导出服务器与全部客户端（含私钥）为一份 JSON，可一键恢复 |
 
 首次保存时自动完成：创建 `wg0` 接口、生成服务器私钥、放行 UDP 端口、创建 `wgmanager` 防火墙区域与 wg→wan、wg→lan 转发。
 
@@ -66,7 +68,7 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 启用/禁用 | 保留配置，只切换 `disabled` |
 | 删除 | 同时清理运行时 peer 与私钥记录 |
 | 二维码 | 前端 `uqr` 渲染 SVG，手机 WireGuard App 扫码即用 |
-| 配置导出 | 弹窗显示完整 `.conf` 文本，并提供「下载 .conf」按钮 |
+| 配置导出 | 弹窗显示完整 `.conf` 文本，提供「复制配置」与「下载 .conf」 |
 | 配置导入 | 粘贴客户端 `.conf`，自动解析私钥/地址/DNS/AllowedIPs 并创建 peer |
 | 客户端编辑 | 修改名称、客户端 `AllowedIPs`（全局 / 仅隧道 / 内网+隧道 / 自定义）、单独 DNS |
 
@@ -78,6 +80,7 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 最近握手 | `wg show dump` 第 5 列 |
 | 接收/发送 | `wg show dump` 第 6、7 列，前端做单位换算 |
 | 自动刷新 | 前端每 15 秒轮询一次状态，无需手动刷新页面 |
+| 分流 / DNS | 列表直接展示每个客户端的 `AllowedIPs` 与 DNS |
 
 ## 三、依赖
 
@@ -143,6 +146,8 @@ config client 'c_xxxxxxxx'
 | `update_client` | `pubkey`、`name`、`allowed_ips`、`dns` | 编辑客户端名称/分流/DNS |
 | `import_client` | `config`、`name` | 从 `.conf` 文本导入客户端 |
 | `export_client` | `pubkey` | 返回客户端 `.conf` 文本 |
+| `export_backup` | 无 | 导出服务器与全部客户端配置（含私钥） |
+| `import_backup` | `data` | 从 JSON 备份恢复，覆盖现有配置 |
 
 调试命令：
 
@@ -185,9 +190,9 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r6.
 ### P1（体验完善）
 
 1. ~~客户端详情编辑：改名、改分流网段（`AllowedIPs` 自定义）、改 DNS~~（r5 已完成）
-2. 服务器配置备份/恢复（导出整份 `network`/`wgmanager` 相关配置并支持回填；单客户端 `.conf` 导入已在 r6 完成）
+2. ~~服务器配置备份/恢复（导出整份 `network`/`wgmanager` 相关配置并支持回填；单客户端 `.conf` 导入已在 r6 完成）~~（r8 已完成）
 3. ~~二维码弹窗增加下载 `.conf` 文件~~（r5 已完成）
-4. 服务端公钥展示与复制
+4. ~~服务端公钥展示与复制~~（r7 已完成）
 5. ~~页面自动刷新（15 秒轮询）~~（r5 已完成）
 
 ### P2（功能增强）
@@ -214,6 +219,21 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r6.
 - 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
 
 ## 十、变更记录
+
+### 1.0.0-r8（配置备份与恢复）
+
+- 新增 `export_backup` / `import_backup`：把服务器设置、服务器私钥、全部客户端（私钥/PSK/分流/DNS/禁用状态）导出为一份 JSON，可整体恢复
+- 恢复会覆盖现有服务器与客户端，并按恢复内容重建防火墙规则、NAT masquerade 与接口
+- 前端：服务器设置区新增「备份配置」（下载 `wgmanager-backup-<时间>.json`）与「恢复配置」（粘贴 JSON 或选择文件，恢复后自动刷新）
+- 重构：防火墙写入逻辑抽为 `apply_firewall()`，`save_server` 与恢复共用
+- 提示：备份文件含私钥，导出时页面会明确提醒妥善保管
+
+### 1.0.0-r7（界面收尾）
+
+- 新增：服务器状态区展示服务端公钥，支持一键复制
+- 新增：客户端列表增加「分流」「DNS」两列，直接看到每个客户端的 `AllowedIPs` 与 DNS
+- 新增：客户端配置弹窗增加「复制配置」按钮
+- 复制实现做了降级：HTTPS/localhost 下用 `navigator.clipboard`，局域网 HTTP 下回退 `document.execCommand('copy')`，失败时提示手动选择
 
 ### 1.0.0-r6（配置导入）
 

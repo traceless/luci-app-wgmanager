@@ -361,6 +361,41 @@ function rpc_get_config() {
 	};
 }
 
+function apply_firewall(c, name, enabled, nat, port) {
+	if (enabled) {
+		c.set(FW, 'wgmanager_rule', 'rule');
+		c.set(FW, 'wgmanager_rule', 'name', 'Allow-WireGuard');
+		c.set(FW, 'wgmanager_rule', 'src', 'wan');
+		c.set(FW, 'wgmanager_rule', 'proto', 'udp');
+		c.set(FW, 'wgmanager_rule', 'dest_port', port);
+		c.set(FW, 'wgmanager_rule', 'target', 'ACCEPT');
+
+		c.set(FW, 'wgmanager_zone', 'zone');
+		c.set(FW, 'wgmanager_zone', 'name', 'wgmanager');
+		c.set(FW, 'wgmanager_zone', 'input', 'ACCEPT');
+		c.set(FW, 'wgmanager_zone', 'output', 'ACCEPT');
+		c.set(FW, 'wgmanager_zone', 'forward', 'ACCEPT');
+		c.set(FW, 'wgmanager_zone', 'masq', nat ? '1' : '0');
+		c.set(FW, 'wgmanager_zone', 'network', [ name ]);
+
+		c.set(FW, 'wgmanager_fwd_wan', 'forwarding');
+		c.set(FW, 'wgmanager_fwd_wan', 'src', 'wgmanager');
+		c.set(FW, 'wgmanager_fwd_wan', 'dest', 'wan');
+
+		c.set(FW, 'wgmanager_fwd_lan', 'forwarding');
+		c.set(FW, 'wgmanager_fwd_lan', 'src', 'wgmanager');
+		c.set(FW, 'wgmanager_fwd_lan', 'dest', 'lan');
+	}
+	else {
+		let dels = [ 'wgmanager_rule', 'wgmanager_zone', 'wgmanager_fwd_wan', 'wgmanager_fwd_lan' ];
+		for (let sname in dels) {
+			try {
+				c.delete(FW, sname);
+			} catch (e) {}
+		}
+	}
+}
+
 function rpc_save_server(args) {
 	let d = args;
 	if (args != null && type(args.data) == 'object')
@@ -421,38 +456,7 @@ function rpc_save_server(args) {
 	c.set(META, 'server', 'endpoint', endpoint);
 	c.set(META, 'server', 'nat', nat ? '1' : '0');
 
-	if (enabled) {
-		c.set(FW, 'wgmanager_rule', 'rule');
-		c.set(FW, 'wgmanager_rule', 'name', 'Allow-WireGuard');
-		c.set(FW, 'wgmanager_rule', 'src', 'wan');
-		c.set(FW, 'wgmanager_rule', 'proto', 'udp');
-		c.set(FW, 'wgmanager_rule', 'dest_port', port);
-		c.set(FW, 'wgmanager_rule', 'target', 'ACCEPT');
-
-		c.set(FW, 'wgmanager_zone', 'zone');
-		c.set(FW, 'wgmanager_zone', 'name', 'wgmanager');
-		c.set(FW, 'wgmanager_zone', 'input', 'ACCEPT');
-		c.set(FW, 'wgmanager_zone', 'output', 'ACCEPT');
-		c.set(FW, 'wgmanager_zone', 'forward', 'ACCEPT');
-		c.set(FW, 'wgmanager_zone', 'masq', nat ? '1' : '0');
-		c.set(FW, 'wgmanager_zone', 'network', [ name ]);
-
-		c.set(FW, 'wgmanager_fwd_wan', 'forwarding');
-		c.set(FW, 'wgmanager_fwd_wan', 'src', 'wgmanager');
-		c.set(FW, 'wgmanager_fwd_wan', 'dest', 'wan');
-
-		c.set(FW, 'wgmanager_fwd_lan', 'forwarding');
-		c.set(FW, 'wgmanager_fwd_lan', 'src', 'wgmanager');
-		c.set(FW, 'wgmanager_fwd_lan', 'dest', 'lan');
-	}
-	else {
-		let dels = [ 'wgmanager_rule', 'wgmanager_zone', 'wgmanager_fwd_wan', 'wgmanager_fwd_lan' ];
-		for (let sname in dels) {
-			try {
-				c.delete(FW, sname);
-			} catch (e) {}
-		}
-	}
+	apply_firewall(c, name, enabled, nat, port);
 
 	c.commit(NET);
 	c.commit(META);
@@ -730,6 +734,185 @@ function rpc_import_client(args) {
 		config: build_client_conf(c, iface.name, pub)
 	});
 }
+function rpc_export_backup() {
+	let c = uci_open();
+	let iface = iface_section(c);
+	if (iface == null)
+		fail('服务器未配置，暂无可备份的内容');
+	let m = meta_server(c);
+	let ms = m != null ? m.sec : {};
+	let clients = [];
+	for (let p in peers_of(c, iface.name)) {
+		let pub = p.sec.public_key ? p.sec.public_key : '';
+		let s = secret_of(c, pub);
+		push(clients, {
+			name: p.sec.description ? p.sec.description : '',
+			public_key: pub,
+			private_key: s != null && s.sec.private_key ? s.sec.private_key : '',
+			preshared_key: p.sec.preshared_key ? p.sec.preshared_key : '',
+			address: ip_only(first_item(p.sec.allowed_ips)),
+			client_allowed_ips: s != null && s.sec.client_allowed_ips ? s.sec.client_allowed_ips : '0.0.0.0/0',
+			client_dns: s != null && s.sec.client_dns ? s.sec.client_dns : '',
+			disabled: p.sec.disabled == '1'
+		});
+	}
+	let addrs = as_list(iface.sec.addresses);
+	respond({
+		ok: true,
+		backup: {
+			version: 1,
+			server: {
+				private_key: iface.sec.private_key ? iface.sec.private_key : '',
+				listen_port: iface.sec.listen_port ? iface.sec.listen_port : DEFAULT_PORT,
+				address: length(addrs) ? addrs[0] : DEFAULT_ADDR,
+				mtu: iface.sec.mtu ? iface.sec.mtu : '',
+				disabled: iface.sec.disabled == '1',
+				dns: ms.dns ? ms.dns : '',
+				endpoint: ms.endpoint ? ms.endpoint : '',
+				nat: ms.nat == '1'
+			},
+			clients: clients
+		}
+	});
+}
+
+function clear_clients(c, iface_name) {
+	for (let p in peers_of(c, iface_name)) {
+		try {
+			c.delete(NET, p.name);
+		} catch (e) {}
+	}
+	let all = load_all(c, META);
+	for (let sname, s in all) {
+		if (type(s) == 'object' && s['.type'] == 'client') {
+			try {
+				c.delete(META, sname);
+			} catch (e) {}
+		}
+	}
+}
+
+function rpc_import_backup(args) {
+	let raw = args != null && type(args.data) == 'string' ? args.data : '';
+	if (!length(trim(raw)))
+		fail('备份内容为空');
+	let bk;
+	try {
+		bk = json(raw);
+	} catch (e) {
+		fail('备份内容不是合法的 JSON');
+	}
+	if (type(bk) != 'object' || type(bk.server) != 'object')
+		fail('备份格式不正确：缺少 server 段');
+
+	let sv = bk.server;
+	let priv = sv.private_key != null ? trim('' + sv.private_key) : '';
+	if (!match(priv, /^[A-Za-z0-9+\/]{43}=$/))
+		fail('备份中的服务器私钥无效');
+	let port = sv.listen_port != null ? trim('' + sv.listen_port) : DEFAULT_PORT;
+	if (!length(port))
+		port = DEFAULT_PORT;
+	if (!match(port, /^[0-9]+$/) || int(port) < 1 || int(port) > 65535)
+		fail('备份中的监听端口无效');
+	let addr = sv.address != null ? trim('' + sv.address) : DEFAULT_ADDR;
+	if (!valid_cidr4(addr))
+		fail('备份中的隧道地址无效');
+	let mtu = sv.mtu != null ? trim('' + sv.mtu) : '';
+	if (length(mtu) && (!match(mtu, /^[0-9]+$/) || int(mtu) < 576 || int(mtu) > 1500))
+		fail('备份中的 MTU 无效');
+	let enabled = !(sv.disabled == true || sv.disabled == '1' || sv.disabled == 1);
+	let nat = sv.nat == true || sv.nat == '1' || sv.nat == 1;
+	let dns = sv.dns != null ? trim('' + sv.dns) : '';
+	let endpoint = sv.endpoint != null ? trim('' + sv.endpoint) : '';
+
+	let c = uci_open();
+	let iface = iface_section(c);
+	let name = iface != null ? iface.name : WG_IFACE;
+	if (iface == null) {
+		c.set(NET, name, 'interface');
+		c.set(NET, name, 'proto', 'wireguard');
+	}
+	clear_clients(c, name);
+
+	c.set(NET, name, 'proto', 'wireguard');
+	c.set(NET, name, 'private_key', priv);
+	c.set(NET, name, 'listen_port', port);
+	c.set(NET, name, 'addresses', [ addr ]);
+	c.set(NET, name, 'mtu', length(mtu) ? mtu : '');
+	c.set(NET, name, 'disabled', enabled ? '' : '1');
+
+	c.set(META, 'server', 'server');
+	c.set(META, 'server', 'interface', name);
+	c.set(META, 'server', 'dns', dns);
+	c.set(META, 'server', 'endpoint', endpoint);
+	c.set(META, 'server', 'nat', nat ? '1' : '0');
+
+	let clients = type(bk.clients) == 'array' ? bk.clients : [];
+	let count = 0;
+	for (let cl in clients) {
+		if (type(cl) != 'object')
+			continue;
+		let cpriv = cl.private_key != null ? trim('' + cl.private_key) : '';
+		let cpk = cl.public_key != null ? trim('' + cl.public_key) : '';
+		if (match(cpriv, /^[A-Za-z0-9+\/]{43}=$/))
+			cpk = pubkey(cpriv);
+		if (!match(cpk, /^[A-Za-z0-9+\/]{43}=$/))
+			continue;
+		let cip = cl.address != null ? ip_only(trim('' + cl.address)) : '';
+		if (!length(cip))
+			continue;
+		let cpsk = cl.preshared_key != null ? trim('' + cl.preshared_key) : '';
+		if (length(cpsk) && !match(cpsk, /^[A-Za-z0-9+\/]{43}=$/))
+			cpsk = '';
+		let cname = sanitize_name(cl.name);
+		if (!length(cname))
+			cname = 'restored-' + (count + 1);
+		let cips = cl.client_allowed_ips != null ? trim('' + cl.client_allowed_ips) : '';
+		if (!valid_allowed_list(cips))
+			cips = '0.0.0.0/0';
+		let cdns = cl.client_dns != null ? trim('' + cl.client_dns) : '';
+		let cdis = cl.disabled == true || cl.disabled == '1' || cl.disabled == 1;
+
+		let sid = c.add(NET, 'wireguard_' + name);
+		if (type(sid) != 'string' || !length(sid))
+			fail('恢复客户端失败');
+		c.set(NET, sid, 'description', cname);
+		c.set(NET, sid, 'public_key', cpk);
+		c.set(NET, sid, 'allowed_ips', [ cip + '/32' ]);
+		c.set(NET, sid, 'route_allowed_ips', '0');
+		c.set(NET, sid, 'persistent_keepalive', '25');
+		if (length(cpsk))
+			c.set(NET, sid, 'preshared_key', cpsk);
+		if (cdis)
+			c.set(NET, sid, 'disabled', '1');
+
+		let secret = 'c_' + replace(cpk, /[^A-Za-z0-9]/g, '');
+		c.set(META, secret, 'client');
+		c.set(META, secret, 'name', cname);
+		c.set(META, secret, 'public_key', cpk);
+		c.set(META, secret, 'private_key', cpriv);
+		c.set(META, secret, 'address', cip);
+		c.set(META, secret, 'client_allowed_ips', cips);
+		if (length(cdns))
+			c.set(META, secret, 'client_dns', cdns);
+		if (length(cpsk))
+			c.set(META, secret, 'preshared_key', cpsk);
+		count++;
+	}
+
+	apply_firewall(c, name, enabled, nat, port);
+	snat_sync(name, subnet_of(addr), enabled && nat);
+
+	c.commit(NET);
+	c.commit(META);
+	c.commit(FW);
+
+	run('ifup ' + name);
+	run('fw4 reload');
+
+	respond({ ok: true, clients: count });
+}
+
 const method = length(ARGV) ? ARGV[0] : '';
 const args = read_args();
 
@@ -751,5 +934,9 @@ else if (method == 'import_client')
 	rpc_import_client(args);
 else if (method == 'export_client')
 	rpc_export_client(args);
+else if (method == 'export_backup')
+	respond(rpc_export_backup());
+else if (method == 'import_backup')
+	rpc_import_backup(args);
 else
 	fail('未知方法: ' + method);

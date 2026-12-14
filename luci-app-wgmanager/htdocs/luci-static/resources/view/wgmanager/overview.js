@@ -14,6 +14,8 @@ var callToggle = rpc.declare({ object: 'luci.wgmanager', method: 'toggle_client'
 var callUpdate = rpc.declare({ object: 'luci.wgmanager', method: 'update_client', params: [ 'pubkey', 'name', 'allowed_ips', 'dns' ] });
 var callImport = rpc.declare({ object: 'luci.wgmanager', method: 'import_client', params: [ 'config', 'name' ] });
 var callExport = rpc.declare({ object: 'luci.wgmanager', method: 'export_client', params: [ 'pubkey' ] });
+var callBackup = rpc.declare({ object: 'luci.wgmanager', method: 'export_backup' });
+var callRestore = rpc.declare({ object: 'luci.wgmanager', method: 'import_backup', params: [ 'data' ] });
 
 function notify(msg, type) {
 	ui.addNotification(null, E('p', {}, [ msg ]), type || 'info');
@@ -39,6 +41,32 @@ function fmtTime(ts) {
 
 function isOnline(p) {
 	return !p.disabled && p.handshake > 0 && (Date.now() / 1000 - p.handshake) < 180;
+}
+
+function legacyCopy(text) {
+	var ta = E('textarea', { 'style': 'position:fixed;top:-1000px;left:-1000px' }, [ text ]);
+	document.body.appendChild(ta);
+	ta.select();
+	var ok = false;
+	try {
+		ok = document.execCommand('copy');
+	} catch (e) {}
+	document.body.removeChild(ta);
+	return ok;
+}
+
+function copyText(text) {
+	if (!text) {
+		notify('没有可复制的内容', 'warning');
+		return;
+	}
+	function done(ok) {
+		notify(ok ? '已复制到剪贴板' : '复制失败，请手动选择文本', ok ? 'success' : 'warning');
+	}
+	if (navigator.clipboard && window.isSecureContext)
+		navigator.clipboard.writeText(text).then(function() { done(true); }, function() { done(legacyCopy(text)); });
+	else
+		done(legacyCopy(text));
 }
 
 return view.extend({
@@ -93,6 +121,73 @@ return view.extend({
 			});
 		}
 
+		function doBackup() {
+			return callBackup().then(function(res) {
+				if (!res || res.ok === false) {
+					notify((res && res.error) || '备份失败', 'danger');
+					return;
+				}
+				var d = new Date();
+				function p2(n) { return (n < 10 ? '0' : '') + n; }
+				var fname = 'wgmanager-backup-' + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes()) + '.json';
+				var a = E('a', {
+					'href': 'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(res.backup, null, 2)),
+					'download': fname
+				});
+				document.body.appendChild(a);
+				a.click();
+				document.body.removeChild(a);
+				notify('已导出备份，文件包含私钥，请妥善保管', 'success');
+			}).catch(function(e) {
+				notify('备份失败: ' + e, 'danger');
+			});
+		}
+
+		function showRestore() {
+			var ta = E('textarea', {
+				'class': 'cbi-input-textarea',
+				'rows': 10,
+				'style': 'width:100%;font-family:monospace;font-size:12px',
+				'placeholder': '粘贴备份 JSON，或使用下方「选择文件」'
+			});
+			var file = E('input', {
+				'type': 'file',
+				'accept': '.json,application/json',
+				'style': 'margin-bottom:8px'
+			});
+			file.addEventListener('change', function() {
+				var f = file.files && file.files[0];
+				if (!f)
+					return;
+				var fr = new FileReader();
+				fr.onload = function() { ta.value = fr.result; };
+				fr.readAsText(f);
+			});
+			ui.showModal('恢复配置', [
+				E('p', { 'style': 'color:#b26a00' }, [ '恢复会覆盖当前服务器设置与全部客户端（含私钥），建议先导出备份。' ]),
+				file,
+				ta,
+				E('div', { 'class': 'right' }, [
+					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ '取消' ]),
+					E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function() {
+						if (!confirm('确定用该备份覆盖当前配置？'))
+							return;
+						callRestore(ta.value).then(function(res) {
+							if (!res || res.ok === false) {
+								notify((res && res.error) || '恢复失败', 'danger');
+								return;
+							}
+							ui.hideModal();
+							notify('已恢复 ' + (res.clients || 0) + ' 个客户端', 'success');
+							window.location.reload();
+						}).catch(function(e) {
+							notify('恢复失败: ' + e, 'danger');
+						});
+					} }, [ '恢复' ])
+				])
+			]);
+		}
+
 		function showConfig(title, conf, addr) {
 			var qr = E('div', { 'style': 'display:inline-block;background:#fff;padding:8px' });
 			qr.innerHTML = uqr.renderSVG(conf, { pixelSize: 4 });
@@ -110,6 +205,7 @@ return view.extend({
 				pre,
 				E('div', { 'class': 'right' }, [
 					dl,
+					E('button', { 'class': 'btn cbi-button', 'style': 'margin-right:8px', 'click': function() { copyText(conf); } }, [ '复制配置' ]),
 					E('button', { 'class': 'btn', 'click': function() { ui.hideModal(); } }, [ '关闭' ])
 				])
 			]);
@@ -206,6 +302,8 @@ return view.extend({
 			return E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td' }, [ p.name || '-' ]),
 				E('td', { 'class': 'td' }, [ p.address || '-' ]),
+				E('td', { 'class': 'td', 'style': 'font-size:12px;word-break:break-all' }, [ p.client_allowed_ips || '0.0.0.0/0' ]),
+				E('td', { 'class': 'td' }, [ p.client_dns || '-' ]),
 				E('td', { 'class': 'td' }, [
 					E('span', {
 						'style': 'color:' + (p.disabled ? '#999' : (online ? '#2e7d32' : '#b26a00'))
@@ -265,7 +363,7 @@ return view.extend({
 				tbody.removeChild(tbody.firstChild);
 			if (!peers || !peers.length) {
 				tbody.appendChild(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td', 'colspan': 6, 'style': 'text-align:center;color:#888' }, [ '暂无客户端，点击上方"添加客户端"创建' ])
+					E('td', { 'class': 'td', 'colspan': 8, 'style': 'text-align:center;color:#888' }, [ '暂无客户端，点击上方"添加客户端"创建' ])
 				]));
 				return;
 			}
@@ -292,6 +390,8 @@ return view.extend({
 				E('tr', { 'class': 'tr table-titles' }, [
 					E('th', { 'class': 'th' }, [ '名称' ]),
 					E('th', { 'class': 'th' }, [ '地址' ]),
+					E('th', { 'class': 'th' }, [ '分流' ]),
+					E('th', { 'class': 'th' }, [ 'DNS' ]),
 					E('th', { 'class': 'th' }, [ '状态' ]),
 					E('th', { 'class': 'th' }, [ '最近握手' ]),
 					E('th', { 'class': 'th' }, [ '接收 / 发送' ]),
@@ -302,12 +402,23 @@ return view.extend({
 		]);
 
 		var statusNode = E('span', {});
+		var pubNode = E('code', { 'style': 'font-size:12px;word-break:break-all' }, [ '-' ]);
+		var pubCopy = E('button', {
+			'class': 'btn cbi-button', 'style': 'margin-left:8px',
+			'click': function() {
+				if (pubNode.textContent == '-')
+					notify('尚未生成服务端密钥', 'warning');
+				else
+					copyText(pubNode.textContent);
+			}
+		}, [ '复制' ]);
 
 		function renderStatus(s) {
 			var text = '未配置';
 			if (s && s.exists)
 				text = s.running ? '运行中' : (s.enabled ? '已启用但未运行' : '未启用');
 			statusNode.textContent = '服务器当前状态：' + text;
+			pubNode.textContent = s && s.server_pubkey ? s.server_pubkey : '-';
 		}
 
 		self.refresh = function() {
@@ -325,7 +436,8 @@ return view.extend({
 
 		return E('div', {}, [
 			E('h2', {}, [ 'WireGuard 管理' ]),
-			E('p', { 'style': 'color:#666' }, [ statusNode ]),
+			E('p', { 'style': 'color:#666;margin-bottom:4px' }, [ statusNode ]),
+			E('p', { 'style': 'color:#666' }, [ '服务端公钥：', pubNode, pubCopy ]),
 
 			E('h3', {}, [ '服务器设置' ]),
 			E('div', { 'class': 'cbi-map' }, [
@@ -337,7 +449,9 @@ return view.extend({
 				row('MTU', inMtu, '可选，留空使用默认值'),
 				row('开启 NAT', inNat, '允许客户端通过本机访问互联网（masquerade）'),
 				E('div', { 'class': 'cbi-page-actions' }, [
-					E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': save }, [ '保存并应用' ])
+					E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': save }, [ '保存并应用' ]),
+					E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': doBackup }, [ '备份配置' ]),
+					E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': showRestore }, [ '恢复配置' ])
 				])
 			]),
 

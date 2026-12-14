@@ -14,7 +14,9 @@ case "$1" in
 	"toggle_client": { "pubkey": "", "disabled": false },
 	"update_client": { "pubkey": "", "name": "", "allowed_ips": "", "dns": "" },
 	"import_client": { "config": "", "name": "" },
-	"export_client": { "pubkey": "" }
+	"export_client": { "pubkey": "" },
+	"export_backup": {},
+	"import_backup": { "data": "" }
 }
 EOF
 	;;
