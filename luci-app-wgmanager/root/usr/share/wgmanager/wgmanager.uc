@@ -92,6 +92,18 @@ function ip_only(cidr) {
 	return m ? m[1] : cidr;
 }
 
+function now_ts() {
+	let t = trim(run('date +%s'));
+	return length(t) ? int(t) : 0;
+}
+
+function client_expires(sec) {
+	let v = sec.expires != null ? trim('' + sec.expires) : '';
+	if (!length(v) || !match(v, /^[0-9]+$/))
+		return 0;
+	return int(v);
+}
+
 function valid_cidr4(s) {
 	if (type(s) != 'string')
 		return false;
@@ -304,6 +316,7 @@ function rpc_status() {
 	}
 
 	let peers = [];
+	let now = now_ts();
 	for (let p in peers_of(c, iface.name)) {
 		let pub = p.sec.public_key ? p.sec.public_key : '';
 		let rt = runtime[pub];
@@ -311,6 +324,7 @@ function rpc_status() {
 		let ips = as_list(p.sec.allowed_ips);
 		let leased = length(ips) ? ip_only(ips[0]) : '';
 		let name = p.sec.description ? p.sec.description : 'peer-' + substr(pub, 0, 8);
+		let exp = sc != null ? client_expires(sc.sec) : 0;
 		push(peers, {
 			pubkey: pub,
 			name: name,
@@ -319,6 +333,8 @@ function rpc_status() {
 			handshake: rt != null ? rt.latest_handshake : 0,
 			rx: rt != null ? rt.rx : 0,
 			tx: rt != null ? rt.tx : 0,
+			expires: exp,
+			expired: exp > 0 && exp <= now,
 			client_allowed_ips: sc != null && sc.sec.client_allowed_ips ? sc.sec.client_allowed_ips : '0.0.0.0/0',
 			client_dns: sc != null && sc.sec.client_dns ? sc.sec.client_dns : ''
 		});
@@ -631,6 +647,10 @@ function rpc_update_client(args) {
 	if (!valid_allowed_list(ips))
 		fail('AllowedIPs 格式无效，例如 0.0.0.0/0 或 192.168.5.0/24,10.8.0.0/24');
 	let dns = trim(args.dns != null ? '' + args.dns : '');
+	let exp_raw = args.expires != null ? trim('' + args.expires) : '';
+	if (length(exp_raw) && !match(exp_raw, /^[0-9]+$/))
+		fail('到期时间格式无效');
+	let expires = length(exp_raw) ? int(exp_raw) : 0;
 
 	if (length(name)) {
 		c.set(NET, p.name, 'description', name);
@@ -638,9 +658,47 @@ function rpc_update_client(args) {
 	}
 	c.set(META, s.name, 'client_allowed_ips', ips);
 	c.set(META, s.name, 'client_dns', dns);
+	c.set(META, s.name, 'expires', expires > 0 ? '' + expires : '');
+
+	let now = now_ts();
+	if (expires > 0 && expires <= now)
+		c.set(NET, p.name, 'disabled', '1');
+
 	c.commit(NET);
 	c.commit(META);
+
+	if (expires > 0 && expires <= now)
+		run('ifup ' + iface.name);
+
 	respond({ ok: true, config: build_client_conf(c, iface.name, pub) });
+}
+
+function rpc_enforce_expiry() {
+	let c = uci_open();
+	let iface = iface_section(c);
+	if (iface == null)
+		respond({ ok: true, changed: 0 });
+	let now = now_ts();
+	let changed = 0;
+	let all = load_all(c, META);
+	for (let sname, s in all) {
+		if (type(s) != 'object' || s['.type'] != 'client')
+			continue;
+		let exp = client_expires(s);
+		if (exp <= 0 || exp > now)
+			continue;
+		let pub = s.public_key ? s.public_key : '';
+		let p = peer_of(c, iface.name, pub);
+		if (p == null || p.sec.disabled == '1')
+			continue;
+		c.set(NET, p.name, 'disabled', '1');
+		changed++;
+	}
+	if (changed) {
+		c.commit(NET);
+		run('ifup ' + iface.name);
+	}
+	respond({ ok: true, changed: changed });
 }
 
 function conf_field(text, key) {
@@ -751,6 +809,7 @@ function rpc_export_backup() {
 			private_key: s != null && s.sec.private_key ? s.sec.private_key : '',
 			preshared_key: p.sec.preshared_key ? p.sec.preshared_key : '',
 			address: ip_only(first_item(p.sec.allowed_ips)),
+			expires: s != null ? client_expires(s.sec) : 0,
 			client_allowed_ips: s != null && s.sec.client_allowed_ips ? s.sec.client_allowed_ips : '0.0.0.0/0',
 			client_dns: s != null && s.sec.client_dns ? s.sec.client_dns : '',
 			disabled: p.sec.disabled == '1'
@@ -849,6 +908,7 @@ function rpc_import_backup(args) {
 
 	let clients = type(bk.clients) == 'array' ? bk.clients : [];
 	let count = 0;
+	let now = now_ts();
 	for (let cl in clients) {
 		if (type(cl) != 'object')
 			continue;
@@ -871,6 +931,9 @@ function rpc_import_backup(args) {
 		if (!valid_allowed_list(cips))
 			cips = '0.0.0.0/0';
 		let cdns = cl.client_dns != null ? trim('' + cl.client_dns) : '';
+		let cexp = 0;
+		if (cl.expires != null && match('' + cl.expires, /^[0-9]+$/))
+			cexp = int(cl.expires);
 		let cdis = cl.disabled == true || cl.disabled == '1' || cl.disabled == 1;
 
 		let sid = c.add(NET, 'wireguard_' + name);
@@ -883,7 +946,7 @@ function rpc_import_backup(args) {
 		c.set(NET, sid, 'persistent_keepalive', '25');
 		if (length(cpsk))
 			c.set(NET, sid, 'preshared_key', cpsk);
-		if (cdis)
+		if (cdis || (cexp > 0 && cexp <= now))
 			c.set(NET, sid, 'disabled', '1');
 
 		let secret = 'c_' + replace(cpk, /[^A-Za-z0-9]/g, '');
@@ -895,6 +958,8 @@ function rpc_import_backup(args) {
 		c.set(META, secret, 'client_allowed_ips', cips);
 		if (length(cdns))
 			c.set(META, secret, 'client_dns', cdns);
+		if (cexp > 0)
+			c.set(META, secret, 'expires', '' + cexp);
 		if (length(cpsk))
 			c.set(META, secret, 'preshared_key', cpsk);
 		count++;
@@ -938,5 +1003,7 @@ else if (method == 'export_backup')
 	respond(rpc_export_backup());
 else if (method == 'import_backup')
 	rpc_import_backup(args);
+else if (method == 'enforce_expiry')
+	rpc_enforce_expiry();
 else
 	fail('未知方法: ' + method);

@@ -5,7 +5,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-wgmanager
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=8
+PKG_RELEASE:=10
 
 PKG_LICENSE:=Apache-2.0
 PKGARCH:=all
@@ -42,6 +42,7 @@ define Package/luci-app-wgmanager/install
 	$(INSTALL_DATA) ./root/usr/share/rpcd/acl.d/luci-app-wgmanager.json $(1)/usr/share/rpcd/acl.d/
 	$(INSTALL_BIN) ./root/usr/libexec/rpcd/luci.wgmanager $(1)/usr/libexec/rpcd/
 	$(INSTALL_DATA) ./root/usr/share/wgmanager/wgmanager.uc $(1)/usr/share/wgmanager/
+	$(INSTALL_BIN) ./root/usr/share/wgmanager/expire.sh $(1)/usr/share/wgmanager/
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/wgmanager/overview.js $(1)/www/luci-static/resources/view/wgmanager/
 endef
 
@@ -49,7 +50,17 @@ define Package/luci-app-wgmanager/postinst
 #!/bin/sh
 [ -n "$$IPKG_INSTROOT" ] && exit 0
 rm -f /tmp/luci-indexcache.*
+grep -q 'wgmanager/expire.sh' /etc/crontabs/root 2>/dev/null || echo '*/5 * * * * /usr/share/wgmanager/expire.sh' >> /etc/crontabs/root
+/etc/init.d/cron reload >/dev/null 2>&1 || true
 /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+exit 0
+endef
+
+define Package/luci-app-wgmanager/prerm
+#!/bin/sh
+[ -n "$$IPKG_INSTROOT" ] && exit 0
+sed -i '/wgmanager\/expire.sh/d' /etc/crontabs/root 2>/dev/null || true
+/etc/init.d/cron reload >/dev/null 2>&1 || true
 exit 0
 endef
 

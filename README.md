@@ -2,9 +2,9 @@
 
 类似 wg-easy 的 WireGuard 服务端管理插件，原生 LuCI 实现，零额外常驻进程。
 
-- 版本：1.0.0-r8
+- 版本：1.0.0-r10
 - 源码目录：`luci-app-wgmanager/`
-- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r8.apk`（约 12KB）
+- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r10.apk`（约 14KB）
 - 菜单入口：网络 → WireGuard 管理
 - 许可证：Apache-2.0
 
@@ -71,6 +71,7 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 配置导出 | 弹窗显示完整 `.conf` 文本，提供「复制配置」与「下载 .conf」 |
 | 配置导入 | 粘贴客户端 `.conf`，自动解析私钥/地址/DNS/AllowedIPs 并创建 peer |
 | 客户端编辑 | 修改名称、客户端 `AllowedIPs`（全局 / 仅隧道 / 内网+隧道 / 自定义）、单独 DNS |
+| 到期时间 | 按日期设置，到期后自动禁用（cron 每 5 分钟检查一次） |
 
 ### 状态
 
@@ -81,6 +82,7 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 接收/发送 | `wg show dump` 第 6、7 列，前端做单位换算 |
 | 自动刷新 | 前端每 15 秒轮询一次状态，无需手动刷新页面 |
 | 分流 / DNS | 列表直接展示每个客户端的 `AllowedIPs` 与 DNS |
+| 到期 | 显示到期日期，已过期的客户端标红 |
 
 ## 三、依赖
 
@@ -129,6 +131,7 @@ config client 'c_xxxxxxxx'
 	option private_key '...'
 	option preshared_key '...'
 	option address '10.8.0.2'
+	option expires '1798732799'
 ```
 
 私钥只存在服务器端配置里，用于重新导出客户端配置；文件权限为 root 只读。
@@ -143,11 +146,12 @@ config client 'c_xxxxxxxx'
 | `add_client` | `name` | 新建客户端，返回配置文本 |
 | `del_client` | `pubkey` | 删除客户端 |
 | `toggle_client` | `pubkey`、`disabled` | 启用/禁用客户端 |
-| `update_client` | `pubkey`、`name`、`allowed_ips`、`dns` | 编辑客户端名称/分流/DNS |
+| `update_client` | `pubkey`、`name`、`allowed_ips`、`dns`、`expires` | 编辑客户端名称/分流/DNS/到期时间 |
 | `import_client` | `config`、`name` | 从 `.conf` 文本导入客户端 |
 | `export_client` | `pubkey` | 返回客户端 `.conf` 文本 |
 | `export_backup` | 无 | 导出服务器与全部客户端配置（含私钥） |
 | `import_backup` | `data` | 从 JSON 备份恢复，覆盖现有配置 |
+| `enforce_expiry` | 无 | 禁用已到期客户端，供 cron 调用 |
 
 调试命令：
 
@@ -182,7 +186,7 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r6.
 - 分流目前是“客户端级”的：每个客户端可单独设置 `AllowedIPs` 与 `DNS`，但不支持按域名/应用分流
 - 不支持 IPv6 隧道
 - 单服务器实例，固定管理 `wg0`
-- 无流量曲线、无客户端到期时间
+- 无流量曲线，仅显示累计收发字节
 - 公网地址需手动填写；DDNS 场景需自己保持域名解析更新
 
 ## 八、后续开发计划
@@ -199,10 +203,7 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r6.
 
 1. 支持多 WireGuard 实例（wg0/wg1…），可切换管理对象
 2. IPv6 隧道地址与双栈客户端
-3. 客户端到期时间/流量配额，超限自动禁用
-4. 流量曲线（基于 rrdtool 或轻量自绘，避免引入 collectd）
-5. 与 DDNS 联动：自动把解析域名写入 Endpoint
-6. ~~二维码页面支持 WireGuard 官方 App 的 `.conf` 文件分享~~（r5 已完成，改为下载按钮）
+3. ~~客户端到期时间，到期自动禁用~~（r9 已完成）
 
 ### P3（可选）
 
@@ -219,6 +220,20 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r6.
 - 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
 
 ## 十、变更记录
+
+### 1.0.0-r10（交互修复）
+
+- 修复：编辑客户端保存后不再自动弹出二维码弹窗，只提示“已更新客户端配置”并刷新列表
+- 修复：二维码弹窗按 ESC 会触发下载。原因是 LuCI 的 `cancelModal()` 在 ESC 时点击 `.right` 里的第一个按钮，而「下载 .conf」当时是 `<a download>` 且排在最前；改为普通按钮（点击时才动态创建临时 `<a>`），并把「关闭」移到第一位
+
+### 1.0.0-r9（客户端到期时间）
+
+- 新增客户端级 `expires`（Unix 时间戳）：编辑弹窗里按日期选择，留空表示永久有效
+- 到期后自动禁用：新增 `enforce_expiry` RPC，由 `/usr/share/wgmanager/expire.sh` + cron 每 5 分钟调用一次，检测到过期就把 peer 置为 `disabled` 并 `ifup`
+- 安装时自动向 `/etc/crontabs/root` 追加该任务（幂等），卸载时自动移除
+- 保存已过期的日期会立即禁用该客户端
+- 列表新增「到期」列，已过期标红；备份/恢复会保留 `expires`
+- 计划调整：不再做流量配额、流量曲线与 DDNS 联动
 
 ### 1.0.0-r8（配置备份与恢复）
 

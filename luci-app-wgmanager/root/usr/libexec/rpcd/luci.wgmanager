@@ -16,7 +16,8 @@ case "$1" in
 	"import_client": { "config": "", "name": "" },
 	"export_client": { "pubkey": "" },
 	"export_backup": {},
-	"import_backup": { "data": "" }
+	"import_backup": { "data": "" },
+	"enforce_expiry": {}
 }
 EOF
 	;;

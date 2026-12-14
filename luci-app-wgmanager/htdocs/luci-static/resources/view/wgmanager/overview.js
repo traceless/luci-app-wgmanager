@@ -11,7 +11,7 @@ var callSave = rpc.declare({ object: 'luci.wgmanager', method: 'save_server', pa
 var callAdd = rpc.declare({ object: 'luci.wgmanager', method: 'add_client', params: [ 'name' ] });
 var callDel = rpc.declare({ object: 'luci.wgmanager', method: 'del_client', params: [ 'pubkey' ] });
 var callToggle = rpc.declare({ object: 'luci.wgmanager', method: 'toggle_client', params: [ 'pubkey', 'disabled' ] });
-var callUpdate = rpc.declare({ object: 'luci.wgmanager', method: 'update_client', params: [ 'pubkey', 'name', 'allowed_ips', 'dns' ] });
+var callUpdate = rpc.declare({ object: 'luci.wgmanager', method: 'update_client', params: [ 'pubkey', 'name', 'allowed_ips', 'dns', 'expires' ] });
 var callImport = rpc.declare({ object: 'luci.wgmanager', method: 'import_client', params: [ 'config', 'name' ] });
 var callExport = rpc.declare({ object: 'luci.wgmanager', method: 'export_client', params: [ 'pubkey' ] });
 var callBackup = rpc.declare({ object: 'luci.wgmanager', method: 'export_backup' });
@@ -37,6 +37,26 @@ function fmtTime(ts) {
 		return '从未';
 	var d = new Date(ts * 1000);
 	return d.toLocaleString();
+}
+
+function p2(n) {
+	return (n < 10 ? '0' : '') + n;
+}
+
+function fmtDate(ts) {
+	ts = +ts || 0;
+	if (!ts)
+		return '';
+	var d = new Date(ts * 1000);
+	return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
+}
+
+function dateToTs(s) {
+	var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || '');
+	if (!m)
+		return '';
+	var d = new Date(+m[1], +m[2] - 1, +m[3], 23, 59, 59);
+	return String(Math.floor(d.getTime() / 1000));
 }
 
 function isOnline(p) {
@@ -128,7 +148,6 @@ return view.extend({
 					return;
 				}
 				var d = new Date();
-				function p2(n) { return (n < 10 ? '0' : '') + n; }
 				var fname = 'wgmanager-backup-' + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes()) + '.json';
 				var a = E('a', {
 					'href': 'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(res.backup, null, 2)),
@@ -194,19 +213,25 @@ return view.extend({
 			var pre = E('pre', {
 				'style': 'white-space:pre-wrap;word-break:break-all;font-size:12px;max-height:240px;overflow:auto;background:#f5f5f5;padding:8px'
 			}, [ conf ]);
-			var dl = E('a', {
-				'class': 'btn cbi-button',
-				'href': 'data:text/plain;charset=utf-8,' + encodeURIComponent(conf),
-				'download': (title || 'wg') + '.conf',
-				'style': 'margin-right:8px'
+			var dl = E('button', {
+				'class': 'btn cbi-button', 'style': 'margin-right:8px',
+				'click': function() {
+					var a = E('a', {
+						'href': 'data:text/plain;charset=utf-8,' + encodeURIComponent(conf),
+						'download': (title || 'wg') + '.conf'
+					});
+					document.body.appendChild(a);
+					a.click();
+					document.body.removeChild(a);
+				}
 			}, [ '下载 .conf' ]);
 			ui.showModal('客户端配置 - ' + title + (addr ? ' (' + addr + ')' : ''), [
 				E('div', { 'style': 'text-align:center;margin-bottom:12px' }, [ qr ]),
 				pre,
 				E('div', { 'class': 'right' }, [
-					dl,
+					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ '关闭' ]),
 					E('button', { 'class': 'btn cbi-button', 'style': 'margin-right:8px', 'click': function() { copyText(conf); } }, [ '复制配置' ]),
-					E('button', { 'class': 'btn', 'click': function() { ui.hideModal(); } }, [ '关闭' ])
+					dl
 				])
 			]);
 		}
@@ -221,6 +246,11 @@ return view.extend({
 				'class': 'cbi-input-text',
 				'value': p.client_dns || '',
 				'placeholder': '留空则使用服务器全局 DNS'
+			});
+			var expIn = E('input', {
+				'class': 'cbi-input-text',
+				'type': 'date',
+				'value': p.expires ? fmtDate(p.expires) : ''
 			});
 			function preset(val) {
 				allowedIn.value = val;
@@ -246,17 +276,23 @@ return view.extend({
 					E('label', { 'class': 'cbi-value-title' }, [ '客户端 DNS' ]),
 					E('div', { 'class': 'cbi-value-field' }, [ dnsIn ])
 				]),
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, [ '到期时间' ]),
+					E('div', { 'class': 'cbi-value-field' }, [
+						expIn,
+						E('div', { 'class': 'cbi-value-description' }, [ '留空表示永久有效；到期后自动禁用（每 5 分钟检查）' ])
+					])
+				]),
 				E('div', { 'class': 'right' }, [
 					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ '取消' ]),
 					E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function() {
-						callUpdate(p.pubkey, nameIn.value, allowedIn.value, dnsIn.value).then(function(res) {
+						callUpdate(p.pubkey, nameIn.value, allowedIn.value, dnsIn.value, dateToTs(expIn.value)).then(function(res) {
 							if (!res || res.ok === false) {
 								notify((res && res.error) || '保存失败', 'danger');
 								return;
 							}
 							ui.hideModal();
 							notify('已更新客户端配置', 'success');
-							showConfig(nameIn.value || p.name, res.config, p.address);
 							self.refresh();
 						}).catch(function(e) {
 							notify('保存失败: ' + e, 'danger');
@@ -304,6 +340,13 @@ return view.extend({
 				E('td', { 'class': 'td' }, [ p.address || '-' ]),
 				E('td', { 'class': 'td', 'style': 'font-size:12px;word-break:break-all' }, [ p.client_allowed_ips || '0.0.0.0/0' ]),
 				E('td', { 'class': 'td' }, [ p.client_dns || '-' ]),
+				E('td', { 'class': 'td' }, [
+					p.expires
+						? E('span', { 'style': p.expired ? 'color:#c62828' : '' }, [
+							fmtDate(p.expires) + (p.expired ? '（已过期）' : '')
+						])
+						: '-'
+				]),
 				E('td', { 'class': 'td' }, [
 					E('span', {
 						'style': 'color:' + (p.disabled ? '#999' : (online ? '#2e7d32' : '#b26a00'))
@@ -363,7 +406,7 @@ return view.extend({
 				tbody.removeChild(tbody.firstChild);
 			if (!peers || !peers.length) {
 				tbody.appendChild(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td', 'colspan': 8, 'style': 'text-align:center;color:#888' }, [ '暂无客户端，点击上方"添加客户端"创建' ])
+					E('td', { 'class': 'td', 'colspan': 9, 'style': 'text-align:center;color:#888' }, [ '暂无客户端，点击上方"添加客户端"创建' ])
 				]));
 				return;
 			}
@@ -392,6 +435,7 @@ return view.extend({
 					E('th', { 'class': 'th' }, [ '地址' ]),
 					E('th', { 'class': 'th' }, [ '分流' ]),
 					E('th', { 'class': 'th' }, [ 'DNS' ]),
+					E('th', { 'class': 'th' }, [ '到期' ]),
 					E('th', { 'class': 'th' }, [ '状态' ]),
 					E('th', { 'class': 'th' }, [ '最近握手' ]),
 					E('th', { 'class': 'th' }, [ '接收 / 发送' ]),
