@@ -6,18 +6,21 @@ case "$1" in
 	list)
 		cat <<'EOF'
 {
-	"status": {},
-	"get_config": {},
+	"status": { "iface": "" },
+	"get_config": { "iface": "" },
+	"list_instances": {},
+	"create_instance": { "name": "" },
+	"delete_instance": { "iface": "" },
 	"save_server": { "data": {} },
-	"add_client": { "name": "" },
-	"del_client": { "pubkey": "" },
-	"toggle_client": { "pubkey": "", "disabled": false },
-	"update_client": { "pubkey": "", "name": "", "allowed_ips": "", "dns": "" },
-	"import_client": { "config": "", "name": "" },
-	"export_client": { "pubkey": "" },
-	"export_backup": {},
-	"import_backup": { "data": "" },
-	"enforce_expiry": {}
+	"add_client": { "iface": "", "name": "" },
+	"del_client": { "iface": "", "pubkey": "" },
+	"toggle_client": { "iface": "", "pubkey": "", "disabled": false },
+	"update_client": { "iface": "", "pubkey": "", "name": "", "allowed_ips": "", "dns": "", "expires": "" },
+	"import_client": { "iface": "", "config": "", "name": "" },
+	"export_client": { "iface": "", "pubkey": "" },
+	"export_backup": { "iface": "" },
+	"import_backup": { "iface": "", "data": "" },
+	"enforce_expiry": { "iface": "" }
 }
 EOF
 	;;
