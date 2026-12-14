@@ -1,6 +1,6 @@
 {
 	"admin/network/wgmanager": {
-		"title": "WireGuard 管理",
+		"title": "WireGuard Manager",
 		"order": 30,
 		"action": {
 			"type": "view",

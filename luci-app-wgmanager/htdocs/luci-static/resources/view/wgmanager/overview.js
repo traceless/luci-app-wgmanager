@@ -20,6 +20,18 @@ var callExport = rpc.declare({ object: 'luci.wgmanager', method: 'export_client'
 var callBackup = rpc.declare({ object: 'luci.wgmanager', method: 'export_backup', params: [ 'iface' ] });
 var callRestore = rpc.declare({ object: 'luci.wgmanager', method: 'import_backup', params: [ 'iface', 'data' ] });
 
+// 界面语言：取 LuCI 的 L.env.lang，en 开头视为英文
+var EN = (function() {
+	var l = '';
+	try { l = (L && L.env && L.env.lang) || ''; } catch (e) {}
+	return String(l || '').toLowerCase().indexOf('en') === 0;
+})();
+
+// 简中 / 英文案：T('中文', 'English')
+function T(zh, en) {
+	return EN ? en : zh;
+}
+
 var currentIface = '';
 
 function notify(msg, type) {
@@ -39,7 +51,7 @@ function fmtBytes(n) {
 function fmtTime(ts) {
 	ts = +ts || 0;
 	if (!ts)
-		return '从未';
+		return T('从未', 'Never');
 	return fmtDate(ts);
 }
 
@@ -90,11 +102,11 @@ function legacyCopy(text) {
 
 function copyText(text) {
 	if (!text) {
-		notify('没有可复制的内容', 'warning');
+		notify(T('没有可复制的内容', 'Nothing to copy'), 'warning');
 		return;
 	}
 	function done(ok) {
-		notify(ok ? '已复制到剪贴板' : '复制失败，请手动选择文本', ok ? 'success' : 'warning');
+		notify(ok ? T('已复制到剪贴板', 'Copied to clipboard') : T('复制失败，请手动选择文本', 'Copy failed, please select the text manually'), ok ? 'success' : 'warning');
 	}
 	if (navigator.clipboard && window.isSecureContext)
 		navigator.clipboard.writeText(text).then(function() { done(true); }, function() { done(legacyCopy(text)); });
@@ -133,10 +145,10 @@ return view.extend({
 
 		var inPort = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.listen_port || '51820' });
 		var inAddr = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.address || '10.8.0.1/24' });
-		var inAddr6 = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.address6 || '', placeholder: '留空则不启用，例如 fd00:8::1/64' });
+		var inAddr6 = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.address6 || '', placeholder: T('留空则不启用，例如 fd00:8::1/64', 'Leave empty to disable, e.g. fd00:8::1/64') });
 		var inDns = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.dns || '' });
-		var inEndpoint = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.endpoint || '', placeholder: '公网 IPv4 / IPv6 或 DDNS 域名' });
-		var inMtu = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.mtu || '', placeholder: '留空为默认' });
+		var inEndpoint = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.endpoint || '', placeholder: T('公网 IPv4 / IPv6 或 DDNS 域名', 'Public IPv4 / IPv6 or DDNS host') });
+		var inMtu = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.mtu || '', placeholder: T('留空为默认', 'Empty for default') });
 		var inNat = E('input', { type: 'checkbox' });
 		inNat.checked = !!cfg.nat;
 
@@ -158,9 +170,10 @@ return view.extend({
 			while (inIface.firstChild)
 				inIface.removeChild(inIface.firstChild);
 			(list || []).forEach(function(it) {
-				inIface.appendChild(E('option', { 'value': it.name }, [
-					it.name + '（' + (it.address || '未设置') + '，' + (it.peers || 0) + ' 个客户端）'
-				]));
+				var label = EN
+					? it.name + ' (' + (it.address || 'not set') + ', ' + (it.peers || 0) + ' client(s))'
+					: it.name + '（' + (it.address || '未设置') + '，' + (it.peers || 0) + ' 个客户端）';
+				inIface.appendChild(E('option', { 'value': it.name }, [ label ]));
 			});
 			if (currentIface)
 				inIface.value = currentIface;
@@ -182,7 +195,7 @@ return view.extend({
 				applyConfig(cfg);
 				return self.refresh();
 			}).catch(function(e) {
-				notify('切换实例失败: ' + e, 'danger');
+				notify(T('切换实例失败: ', 'Switch instance failed: ') + e, 'danger');
 			});
 		}
 
@@ -212,24 +225,24 @@ return view.extend({
 			};
 			return callSave(payload).then(function(res) {
 				if (!res || res.ok === false) {
-					notify((res && res.error) || '保存失败', 'danger');
+					notify((res && res.error) || T('保存失败', 'Save failed'), 'danger');
 					return;
 				}
-				notify('配置已保存并应用', 'success');
+				notify(T('配置已保存并应用', 'Configuration saved and applied'), 'success');
 				self.refresh();
 				callConfig(currentIface).then(function(c) {
 					cfg = c || {};
 					self.reloadInstances();
 				}).catch(function() {});
 			}).catch(function(e) {
-				notify('保存失败: ' + e, 'danger');
+				notify(T('保存失败: ', 'Save failed: ') + e, 'danger');
 			});
 		}
 
 		function doBackup() {
 			return callBackup(currentIface).then(function(res) {
 				if (!res || res.ok === false) {
-					notify((res && res.error) || '备份失败', 'danger');
+					notify((res && res.error) || T('备份失败', 'Backup failed'), 'danger');
 					return;
 				}
 				var d = new Date();
@@ -241,9 +254,9 @@ return view.extend({
 				document.body.appendChild(a);
 				a.click();
 				document.body.removeChild(a);
-				notify('已导出备份，文件包含私钥，请妥善保管', 'success');
+				notify(T('已导出备份，文件包含私钥，请妥善保管', 'Backup exported. It contains private keys, keep it safe.'), 'success');
 			}).catch(function(e) {
-				notify('备份失败: ' + e, 'danger');
+				notify(T('备份失败: ', 'Backup failed: ') + e, 'danger');
 			});
 		}
 
@@ -252,7 +265,7 @@ return view.extend({
 				'class': 'cbi-input-textarea',
 				'rows': 10,
 				'style': 'width:100%;font-family:monospace;font-size:12px',
-				'placeholder': '粘贴备份 JSON，或使用下方「选择文件」'
+				'placeholder': T('粘贴备份 JSON，或使用下方「选择文件」', 'Paste the backup JSON, or choose a file below')
 			});
 			var file = E('input', {
 				'type': 'file',
@@ -267,27 +280,27 @@ return view.extend({
 				fr.onload = function() { ta.value = fr.result; };
 				fr.readAsText(f);
 			});
-			ui.showModal('恢复配置', [
-				E('p', { 'style': 'color:#b26a00' }, [ '恢复会覆盖当前服务器设置与全部客户端（含私钥），建议先导出备份。' ]),
+			ui.showModal(T('恢复配置', 'Restore config'), [
+				E('p', { 'style': 'color:#b26a00' }, [ T('恢复会覆盖当前服务器设置与全部客户端（含私钥），建议先导出备份。', 'Restoring overwrites the current server settings and all clients (private keys included). Export a backup first.') ]),
 				file,
 				ta,
 				E('div', { 'class': 'right' }, [
-					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ '取消' ]),
+					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ T('取消', 'Cancel') ]),
 					E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function() {
-						if (!confirm('确定用该备份覆盖当前配置？'))
+						if (!confirm(T('确定用该备份覆盖当前配置？', 'Overwrite the current configuration with this backup?')))
 							return;
 						callRestore(currentIface, ta.value).then(function(res) {
 							if (!res || res.ok === false) {
-								notify((res && res.error) || '恢复失败', 'danger');
+								notify((res && res.error) || T('恢复失败', 'Restore failed'), 'danger');
 								return;
 							}
 							ui.hideModal();
-							notify('已恢复 ' + (res.clients || 0) + ' 个客户端', 'success');
+							notify(T('已恢复 ' + (res.clients || 0) + ' 个客户端', 'Restored ' + (res.clients || 0) + ' client(s)'), 'success');
 							window.location.reload();
 						}).catch(function(e) {
-							notify('恢复失败: ' + e, 'danger');
+							notify(T('恢复失败: ', 'Restore failed: ') + e, 'danger');
 						});
-					} }, [ '恢复' ])
+					} }, [ T('恢复', 'Restore') ])
 				])
 			]);
 		}
@@ -309,13 +322,13 @@ return view.extend({
 					a.click();
 					document.body.removeChild(a);
 				}
-			}, [ '下载 .conf' ]);
-			ui.showModal('客户端配置 - ' + title + (addr ? ' (' + addr + ')' : ''), [
+			}, [ T('下载 .conf', 'Download .conf') ]);
+			ui.showModal(T('客户端配置 - ', 'Client config - ') + title + (addr ? ' (' + addr + ')' : ''), [
 				E('div', { 'style': 'text-align:center;margin-bottom:12px' }, [ qr ]),
 				pre,
 				E('div', { 'class': 'right' }, [
-					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ '关闭' ]),
-					E('button', { 'class': 'btn cbi-button', 'style': 'margin-right:8px', 'click': function() { copyText(conf); } }, [ '复制配置' ]),
+					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ T('关闭', 'Close') ]),
+					E('button', { 'class': 'btn cbi-button', 'style': 'margin-right:8px', 'click': function() { copyText(conf); } }, [ T('复制配置', 'Copy config') ]),
 					dl
 				])
 			]);
@@ -330,7 +343,7 @@ return view.extend({
 			var dnsIn = E('input', {
 				'class': 'cbi-input-text',
 				'value': p.client_dns || '',
-				'placeholder': '留空则使用服务器全局 DNS'
+				'placeholder': T('留空则使用服务器全局 DNS', 'Empty uses the server-wide DNS')
 			});
 			var expIn = E('input', {
 				'class': 'cbi-input-text',
@@ -341,49 +354,49 @@ return view.extend({
 				allowedIn.value = val;
 			}
 			var tunnel4 = cfg.subnet || '10.8.0.0/24';
-			ui.showModal('编辑客户端 - ' + (p.name || ''), [
+			ui.showModal(T('编辑客户端 - ', 'Edit client - ') + (p.name || ''), [
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, [ '名称' ]),
+					E('label', { 'class': 'cbi-value-title' }, [ T('名称', 'Name') ]),
 					E('div', { 'class': 'cbi-value-field' }, [ nameIn ])
 				]),
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, [ '客户端 AllowedIPs' ]),
+					E('label', { 'class': 'cbi-value-title' }, [ T('客户端 AllowedIPs', 'Client AllowedIPs') ]),
 					E('div', { 'class': 'cbi-value-field' }, [
 						allowedIn,
 						E('div', { 'style': 'margin-top:6px' }, [
-							E('button', { 'class': 'btn cbi-button', 'style': 'margin-right:6px', 'click': function() { preset('0.0.0.0/0'); } }, [ '全局代理' ]),
-							E('button', { 'class': 'btn cbi-button', 'style': 'margin-right:6px', 'click': function() { preset(tunnel4); } }, [ '仅隧道网段' ]),
-							E('button', { 'class': 'btn cbi-button', 'click': function() { preset('192.168.5.0/24,' + tunnel4); } }, [ '内网+隧道' ])
+							E('button', { 'class': 'btn cbi-button', 'style': 'margin-right:6px', 'click': function() { preset('0.0.0.0/0'); } }, [ T('全局代理', 'All traffic') ]),
+							E('button', { 'class': 'btn cbi-button', 'style': 'margin-right:6px', 'click': function() { preset(tunnel4); } }, [ T('仅隧道网段', 'Tunnel only') ]),
+							E('button', { 'class': 'btn cbi-button', 'click': function() { preset('192.168.5.0/24,' + tunnel4); } }, [ T('内网+隧道', 'LAN + tunnel') ])
 						]),
-						E('div', { 'class': 'cbi-value-description' }, [ '多个网段用逗号分隔；全局代理为 0.0.0.0/0（暂只处理 IPv4 分流）' ])
+						E('div', { 'class': 'cbi-value-description' }, [ T('多个网段用逗号分隔；全局代理为 0.0.0.0/0（暂只处理 IPv4 分流）', 'Separate subnets with commas; all traffic is 0.0.0.0/0 (only IPv4 split is handled for now)') ])
 					])
 				]),
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, [ '客户端 DNS' ]),
+					E('label', { 'class': 'cbi-value-title' }, [ T('客户端 DNS', 'Client DNS') ]),
 					E('div', { 'class': 'cbi-value-field' }, [ dnsIn ])
 				]),
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, [ '到期时间' ]),
+					E('label', { 'class': 'cbi-value-title' }, [ T('到期时间', 'Expires') ]),
 					E('div', { 'class': 'cbi-value-field' }, [
 						expIn,
-						E('div', { 'class': 'cbi-value-description' }, [ '留空表示永久有效；到期后自动禁用（每 5 分钟检查）' ])
+						E('div', { 'class': 'cbi-value-description' }, [ T('留空表示永久有效；到期后自动禁用（每 5 分钟检查）', 'Empty means no expiry; expired clients are disabled automatically (checked every 5 minutes)') ])
 					])
 				]),
 				E('div', { 'class': 'right' }, [
-					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ '取消' ]),
+					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ T('取消', 'Cancel') ]),
 					E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function() {
 						callUpdate(currentIface, p.pubkey, nameIn.value, allowedIn.value, dnsIn.value, dateToTs(expIn.value)).then(function(res) {
 							if (!res || res.ok === false) {
-								notify((res && res.error) || '保存失败', 'danger');
+								notify((res && res.error) || T('保存失败', 'Save failed'), 'danger');
 								return;
 							}
 							ui.hideModal();
-							notify('已更新客户端配置', 'success');
+							notify(T('已更新客户端配置', 'Client configuration updated'), 'success');
 							self.refresh();
 						}).catch(function(e) {
-							notify('保存失败: ' + e, 'danger');
+							notify(T('保存失败: ', 'Save failed: ') + e, 'danger');
 						});
-					} }, [ '保存' ])
+					} }, [ T('保存', 'Save') ])
 				])
 			]);
 		}
@@ -393,26 +406,26 @@ return view.extend({
 				'class': 'cbi-input-textarea',
 				'rows': 8,
 				'style': 'width:100%;font-family:monospace;font-size:12px',
-				'placeholder': '粘贴客户端 .conf 内容（PrivateKey、Address、Peer 段）'
+				'placeholder': T('粘贴客户端 .conf 内容（PrivateKey、Address、Peer 段）', 'Paste the client .conf content (PrivateKey, Address, Peer sections)')
 			});
-			ui.showModal('导入客户端配置', [
+			ui.showModal(T('导入客户端配置', 'Import client config'), [
 				ta,
 				E('div', { 'class': 'right' }, [
-					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ '取消' ]),
+					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ T('取消', 'Cancel') ]),
 					E('button', { 'class': 'btn cbi-button cbi-button-add', 'click': function() {
 						callImport(currentIface, ta.value, '').then(function(res) {
 							if (!res || res.ok === false) {
-								notify((res && res.error) || '导入失败', 'danger');
+								notify((res && res.error) || T('导入失败', 'Import failed'), 'danger');
 								return;
 							}
 							ui.hideModal();
-							notify('已导入客户端 ' + res.name, 'success');
+							notify(T('已导入客户端 ', 'Client imported: ') + res.name, 'success');
 							showConfig(res.name, res.config, res.address);
 							self.refresh();
 						}).catch(function(e) {
-							notify('导入失败: ' + e, 'danger');
+							notify(T('导入失败: ', 'Import failed: ') + e, 'danger');
 						});
-					} }, [ '导入' ])
+					} }, [ T('导入', 'Import') ])
 				])
 			]);
 		}
@@ -420,28 +433,28 @@ return view.extend({
 		var tbody = E('tbody', {});
 
 		function showCreate() {
-			var nameIn = E('input', { 'class': 'cbi-input-text', 'placeholder': '例如 wg1' });
-			ui.showModal('新建 WireGuard 实例', [
+			var nameIn = E('input', { 'class': 'cbi-input-text', 'placeholder': T('例如 wg1', 'e.g. wg1') });
+			ui.showModal(T('新建 WireGuard 实例', 'New WireGuard instance'), [
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, [ '实例名' ]),
+					E('label', { 'class': 'cbi-value-title' }, [ T('实例名', 'Instance name') ]),
 					E('div', { 'class': 'cbi-value-field' }, [
 						nameIn,
 						E('div', { 'class': 'cbi-value-description' }, [
-							'只允许字母、数字与下划线，例如 wg1；隧道网段与监听端口会自动分配，创建后可在服务器设置中修改'
+							T('只允许字母、数字与下划线，例如 wg1；隧道网段与监听端口会自动分配，创建后可在服务器设置中修改', 'Letters, digits and underscores only, e.g. wg1; the tunnel subnet and listen port are assigned automatically and can be changed in the server settings')
 						])
 					])
 				]),
 				E('div', { 'class': 'right' }, [
-					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ '取消' ]),
+					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ T('取消', 'Cancel') ]),
 					E('button', { 'class': 'btn cbi-button cbi-button-add', 'click': function() {
 						var nm = (nameIn.value || '').trim();
 						if (!nm) {
-							notify('请输入实例名', 'warning');
+							notify(T('请输入实例名', 'Please enter an instance name'), 'warning');
 							return;
 						}
 						callCreate(nm).then(function(res) {
 							if (!res || res.ok === false) {
-								notify((res && res.error) || '创建失败', 'danger');
+								notify((res && res.error) || T('创建失败', 'Create failed'), 'danger');
 								return;
 							}
 							return callSave({
@@ -455,37 +468,38 @@ return view.extend({
 								nat: false
 							}).then(function(sv) {
 								if (!sv || sv.ok === false)
-									notify((sv && sv.error) || '实例已创建，但应用防火墙失败', 'warning');
+									notify((sv && sv.error) || T('实例已创建，但应用防火墙失败', 'Instance created, but applying firewall rules failed'), 'warning');
 								ui.hideModal();
 								try { localStorage.setItem('wgmanager.iface', nm); } catch (e) {}
-								notify('已创建实例 ' + nm + '，请填写公网地址后保存', 'success');
+								notify(T('已创建实例 ' + nm + '，请填写公网地址后保存', 'Instance ' + nm + ' created. Fill in the public endpoint and save.'), 'success');
 								window.location.reload();
 							});
 						}).catch(function(e) {
-							notify('创建失败: ' + e, 'danger');
+							notify(T('创建失败: ', 'Create failed: ') + e, 'danger');
 						});
-					} }, [ '创建' ])
+					} }, [ T('创建', 'Create') ])
 				])
 			]);
 		}
 
 		function showDelete() {
 			if (!currentIface) {
-				notify('请先选择一个实例', 'warning');
+				notify(T('请先选择一个实例', 'Please select an instance first'), 'warning');
 				return;
 			}
 			var target = currentIface;
-			ui.showModal('删除实例 - ' + target, [
+			ui.showModal(T('删除实例 - ', 'Delete instance - ') + target, [
 				E('p', { 'style': 'color:#c62828' }, [
-					'将删除接口 ' + target + '、其全部客户端（含私钥记录）、对应防火墙规则与 NAT 规则，且不可恢复。'
+					T('将删除接口 ' + target + '、其全部客户端（含私钥记录）、对应防火墙规则与 NAT 规则，且不可恢复。',
+					  'This deletes interface ' + target + ', all of its clients (including private key records), the firewall and NAT rules. It cannot be undone.')
 				]),
-				E('p', {}, [ '如需保留客户端配置，请先在「服务器设置」里点「备份配置」。' ]),
+				E('p', {}, [ T('如需保留客户端配置，请先在「服务器设置」里点「备份配置」。', 'To keep the client configurations, use "Backup config" in the server settings first.') ]),
 				E('div', { 'class': 'right' }, [
-					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ '取消' ]),
+					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ T('取消', 'Cancel') ]),
 					E('button', { 'class': 'btn cbi-button cbi-button-remove', 'click': function() {
 						callDeleteInstance(target).then(function(res) {
 							if (!res || res.ok === false) {
-								notify((res && res.error) || '删除失败', 'danger');
+								notify((res && res.error) || T('删除失败', 'Delete failed'), 'danger');
 								return;
 							}
 							try {
@@ -493,12 +507,12 @@ return view.extend({
 									localStorage.removeItem('wgmanager.iface');
 							} catch (e) {}
 							ui.hideModal();
-							notify('已删除实例 ' + target, 'success');
+							notify(T('已删除实例 ', 'Instance deleted: ') + target, 'success');
 							window.location.reload();
 						}).catch(function(e) {
-							notify('删除失败: ' + e, 'danger');
+							notify(T('删除失败: ', 'Delete failed: ') + e, 'danger');
 						});
-					} }, [ '删除' ])
+					} }, [ T('删除', 'Delete') ])
 				])
 			]);
 		}
@@ -514,12 +528,12 @@ return view.extend({
 				E('td', { 'class': 'td' }, [
 					E('span', {
 						'style': 'color:' + (p.disabled ? '#999' : (online ? '#2e7d32' : '#b26a00'))
-					}, [ p.disabled ? '已禁用' : (online ? '在线' : '离线') ])
+					}, [ p.disabled ? T('已禁用', 'Disabled') : (online ? T('在线', 'Online') : T('离线', 'Offline')) ])
 				]),
 				E('td', { 'class': 'td' }, [
 					E('div', {}, [ fmtTime(p.handshake) ]),
 					p.expires
-						? E('div', { 'style': p.expired ? 'color:#c62828' : '' }, [ '到期：' + fmtDate(p.expires) ])
+						? E('div', { 'style': p.expired ? 'color:#c62828' : '' }, [ T('到期：', 'Expires: ') + fmtDate(p.expires) ])
 						: ''
 				]),
 				E('td', { 'class': 'td' }, [ fmtBytes(p.rx) + ' / ' + fmtBytes(p.tx) ]),
@@ -529,43 +543,43 @@ return view.extend({
 						'click': function() {
 							callToggle(currentIface, p.pubkey, !p.disabled).then(function(res) {
 								if (!res || res.ok === false) {
-									notify((res && res.error) || '操作失败', 'danger');
+									notify((res && res.error) || T('操作失败', 'Operation failed'), 'danger');
 									return;
 								}
 								self.refresh();
 							});
 						}
-					}, [ p.disabled ? '启用' : '禁用' ]),
+					}, [ p.disabled ? T('启用', 'Enable') : T('禁用', 'Disable') ]),
 					E('button', {
 						'class': 'btn cbi-button', 'style': 'margin-right:4px',
 						'click': function() {
 							callExport(currentIface, p.pubkey).then(function(res) {
 								if (!res || res.ok === false) {
-									notify((res && res.error) || '导出失败', 'danger');
+									notify((res && res.error) || T('导出失败', 'Export failed'), 'danger');
 									return;
 								}
 								showConfig(p.name, res.config, p.address);
 							});
 						}
-					}, [ '二维码' ]),
+					}, [ T('二维码', 'QR code') ]),
 					E('button', {
 						'class': 'btn cbi-button', 'style': 'margin-right:4px',
 						'click': function() { showEdit(p); }
-					}, [ '编辑' ]),
+					}, [ T('编辑', 'Edit') ]),
 					E('button', {
 						'class': 'btn cbi-button cbi-button-remove',
 						'click': function() {
-							if (!confirm('确定删除客户端 ' + (p.name || '') + ' ？'))
+							if (!confirm(T('确定删除客户端 ' + (p.name || '') + ' ？', 'Delete client ' + (p.name || '') + '?')))
 								return;
 							callDel(currentIface, p.pubkey).then(function(res) {
 								if (!res || res.ok === false) {
-									notify((res && res.error) || '删除失败', 'danger');
+									notify((res && res.error) || T('删除失败', 'Delete failed'), 'danger');
 									return;
 								}
 								self.refresh();
 							});
 						}
-					}, [ '删除' ])
+					}, [ T('删除', 'Delete') ])
 				])
 			]);
 		}
@@ -575,7 +589,7 @@ return view.extend({
 				tbody.removeChild(tbody.firstChild);
 			if (!peers || !peers.length) {
 				tbody.appendChild(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td', 'colspan': 7, 'style': 'text-align:center;color:#888' }, [ '暂无客户端，点击上方"添加客户端"创建' ])
+					E('td', { 'class': 'td', 'colspan': 7, 'style': 'text-align:center;color:#888' }, [ T('暂无客户端，点击上方"添加客户端"创建', 'No clients yet. Use the "Add client" field above.') ])
 				]));
 				return;
 			}
@@ -583,12 +597,12 @@ return view.extend({
 				tbody.appendChild(peerRow(peers[i]));
 		}
 
-		var inName = E('input', { 'class': 'cbi-input-text', type: 'text', placeholder: '客户端名称（可选）' });
+		var inName = E('input', { 'class': 'cbi-input-text', type: 'text', placeholder: T('客户端名称（可选）', 'Client name (optional)') });
 
 		function addClient() {
 			return callAdd(currentIface, inName.value).then(function(res) {
 				if (!res || res.ok === false) {
-					notify((res && res.error) || '添加失败', 'danger');
+					notify((res && res.error) || T('添加失败', 'Add failed'), 'danger');
 					return;
 				}
 				inName.value = '';
@@ -600,13 +614,13 @@ return view.extend({
 		var table = E('table', { 'class': 'table' }, [
 			E('thead', {}, [
 				E('tr', { 'class': 'tr table-titles' }, [
-					E('th', { 'class': 'th' }, [ '名称' ]),
-					E('th', { 'class': 'th' }, [ '地址' ]),
-					E('th', { 'class': 'th' }, [ '分流' ]),
-					E('th', { 'class': 'th' }, [ '状态' ]),
-					E('th', { 'class': 'th' }, [ '最近握手' ]),
-					E('th', { 'class': 'th' }, [ '接收 / 发送' ]),
-					E('th', { 'class': 'th' }, [ '操作' ])
+					E('th', { 'class': 'th' }, [ T('名称', 'Name') ]),
+					E('th', { 'class': 'th' }, [ T('地址', 'Address') ]),
+					E('th', { 'class': 'th' }, [ T('分流', 'Split tunnel') ]),
+					E('th', { 'class': 'th' }, [ T('状态', 'Status') ]),
+					E('th', { 'class': 'th' }, [ T('最近握手', 'Last handshake') ]),
+					E('th', { 'class': 'th' }, [ T('接收 / 发送', 'Received / Sent') ]),
+					E('th', { 'class': 'th' }, [ T('操作', 'Actions') ])
 				])
 			]),
 			tbody
@@ -618,17 +632,17 @@ return view.extend({
 			'class': 'btn cbi-button', 'style': 'margin-left:8px',
 			'click': function() {
 				if (pubNode.textContent == '-')
-					notify('尚未生成服务端密钥', 'warning');
+					notify(T('尚未生成服务端密钥', 'Server key not generated yet'), 'warning');
 				else
 					copyText(pubNode.textContent);
 			}
-		}, [ '复制' ]);
+		}, [ T('复制', 'Copy') ]);
 
 		function renderStatus(s) {
-			var text = '未配置';
+			var text = T('未配置', 'Not configured');
 			if (s && s.exists)
-				text = s.running ? '运行中' : (s.enabled ? '已启用但未运行' : '未启用');
-			statusNode.textContent = '服务器当前状态：' + text;
+				text = s.running ? T('运行中', 'Running') : (s.enabled ? T('已启用但未运行', 'Enabled but not running') : T('未启用', 'Disabled'));
+			statusNode.textContent = T('服务器当前状态：', 'Server status: ') + text;
 			pubNode.textContent = s && s.server_pubkey ? s.server_pubkey : '-';
 		}
 
@@ -637,7 +651,7 @@ return view.extend({
 				renderStatus(s);
 				renderPeers(s && s.peers || []);
 			}).catch(function(e) {
-				notify('获取状态失败: ' + e, 'danger');
+				notify(T('获取状态失败: ', 'Failed to get status: ') + e, 'danger');
 			});
 		};
 
@@ -646,58 +660,58 @@ return view.extend({
 		poll.add(function() { return self.refresh(); }, 15);
 
 		return E('div', {}, [
-			E('h2', {}, [ 'WireGuard 管理' ]),
+			E('h2', {}, [ T('WireGuard 管理', 'WireGuard Manager') ]),
 			E('p', { 'style': 'color:#666;margin-bottom:4px' }, [ statusNode ]),
-			E('p', { 'style': 'color:#666' }, [ '服务端公钥：', pubNode, pubCopy ]),
+			E('p', { 'style': 'color:#666' }, [ T('服务端公钥：', 'Server public key: '), pubNode, pubCopy ]),
 
-			E('h3', {}, [ '管理实例' ]),
+			E('h3', {}, [ T('管理实例', 'Instances') ]),
 			E('div', { 'class': 'cbi-map' }, [
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, [ '实例' ]),
+					E('label', { 'class': 'cbi-value-title' }, [ T('实例', 'Instance') ]),
 					E('div', { 'class': 'cbi-value-field' }, [
 						inIface,
-						E('button', { 'class': 'btn cbi-button cbi-button-add', 'style': 'margin-left:8px', 'click': showCreate }, [ '新建实例' ]),
-						E('button', { 'class': 'btn cbi-button cbi-button-remove', 'style': 'margin-left:8px', 'click': showDelete }, [ '删除实例' ]),
+						E('button', { 'class': 'btn cbi-button cbi-button-add', 'style': 'margin-left:8px', 'click': showCreate }, [ T('新建实例', 'New instance') ]),
+						E('button', { 'class': 'btn cbi-button cbi-button-remove', 'style': 'margin-left:8px', 'click': showDelete }, [ T('删除实例', 'Delete instance') ]),
 						E('div', { 'class': 'cbi-value-description' }, [
-							'切换实例会刷新下方服务器设置与客户端列表；每个实例独立分配隧道网段、监听端口与防火墙规则'
+							T('切换实例会刷新下方服务器设置与客户端列表；每个实例独立分配隧道网段、监听端口与防火墙规则', 'Switching refreshes the server settings and client list below; each instance has its own tunnel subnet, listen port and firewall rules')
 						])
 					])
 				])
 			]),
 
-			E('h3', {}, [ '服务器设置' ]),
+			E('h3', {}, [ T('服务器设置', 'Server settings') ]),
 			E('div', { 'class': 'cbi-map' }, [
-				row('启用服务', inEnabled),
-				row('监听端口', inPort, 'UDP 端口，默认 51820'),
-				row('隧道地址', inAddr, '服务器在隧道内的地址，例如 10.8.0.1/24'),
-				row('IPv6 隧道地址', inAddr6, '可选，/64 前缀，例如 fd00:8::1/64；填写后客户端同时分配 IPv6 地址'),
-				row('客户端 DNS', inDns, '下发给客户端的 DNS，留空则不下发'),
-				row('公网地址', inEndpoint, '客户端连接使用的 IPv4/IPv6 或 DDNS 域名；IPv6 会自动加方括号；留空则自动取 WAN 地址'),
-				row('MTU', inMtu, '可选，留空使用默认值'),
-				row('开启 NAT', inNat, '允许客户端通过本机访问互联网（masquerade）'),
+				row(T('启用服务', 'Enable service'), inEnabled),
+				row(T('监听端口', 'Listen port'), inPort, T('UDP 端口，默认 51820', 'UDP port, default 51820')),
+				row(T('隧道地址', 'Tunnel address'), inAddr, T('服务器在隧道内的地址，例如 10.8.0.1/24', 'Server address inside the tunnel, e.g. 10.8.0.1/24')),
+				row(T('IPv6 隧道地址', 'IPv6 tunnel address'), inAddr6, T('可选，/64 前缀，例如 fd00:8::1/64；填写后客户端同时分配 IPv6 地址', 'Optional, /64 prefix, e.g. fd00:8::1/64; clients then also get IPv6 addresses')),
+				row(T('客户端 DNS', 'Client DNS'), inDns, T('下发给客户端的 DNS，留空则不下发', 'DNS pushed to clients; leave empty to skip')),
+				row(T('公网地址', 'Public endpoint'), inEndpoint, T('客户端连接使用的 IPv4/IPv6 或 DDNS 域名；IPv6 会自动加方括号；留空则自动取 WAN 地址', 'IPv4/IPv6 or DDNS host used by clients; IPv6 is bracketed automatically; leave empty to use the WAN address')),
+				row('MTU', inMtu, T('可选，留空使用默认值', 'Optional, leave empty for the default')),
+				row(T('开启 NAT', 'Enable NAT'), inNat, T('允许客户端通过本机访问互联网（masquerade）', 'Let clients reach the Internet through this router (masquerade)')),
 				E('div', { 'class': 'cbi-page-actions' }, [
-					E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': save }, [ '保存并应用' ]),
-					E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': doBackup }, [ '备份配置' ]),
-					E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': showRestore }, [ '恢复配置' ])
+					E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': save }, [ T('保存并应用', 'Save & Apply') ]),
+					E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': doBackup }, [ T('备份配置', 'Backup config') ]),
+					E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': showRestore }, [ T('恢复配置', 'Restore config') ])
 				])
 			]),
 
-			E('h3', {}, [ '客户端' ]),
+			E('h3', {}, [ T('客户端', 'Clients') ]),
 			E('div', { 'class': 'cbi-map' }, [
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, [ '添加客户端' ]),
+					E('label', { 'class': 'cbi-value-title' }, [ T('添加客户端', 'Add client') ]),
 					E('div', { 'class': 'cbi-value-field' }, [
 						inName,
-						E('button', { 'class': 'btn cbi-button cbi-button-add', 'style': 'margin-left:8px', 'click': addClient }, [ '添加' ]),
-						E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': showImport }, [ '导入配置' ]),
+						E('button', { 'class': 'btn cbi-button cbi-button-add', 'style': 'margin-left:8px', 'click': addClient }, [ T('添加', 'Add') ]),
+						E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': showImport }, [ T('导入配置', 'Import config') ]),
 						E('div', { 'class': 'cbi-value-description' }, [
-							'自动生成密钥对与预共享密钥，添加后弹出配置二维码'
+							T('自动生成密钥对与预共享密钥，添加后弹出配置二维码', 'Keys and a preshared key are generated automatically; the QR code pops up after adding')
 						])
 					])
 				]),
 				table,
 				E('div', { 'class': 'cbi-page-actions' }, [
-					E('button', { 'class': 'btn cbi-button', 'click': function() { self.refresh(); } }, [ '刷新状态' ])
+					E('button', { 'class': 'btn cbi-button', 'click': function() { self.refresh(); } }, [ T('刷新状态', 'Refresh status') ])
 				])
 			])
 		]);

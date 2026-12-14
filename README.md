@@ -2,10 +2,11 @@
 
 类似 wg-easy 的 WireGuard 服务端管理插件，原生 LuCI 实现，零额外常驻进程。
 
-- 版本：1.0.0-r17
+- 版本：1.0.0-r18
 - 源码目录：`luci-app-wgmanager/`
-- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r17.apk`（约 18KB）
-- 菜单入口：网络 → WireGuard 管理
+- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r18.apk`（约 20KB）
+- 菜单入口：网络 → WireGuard Manager
+- 界面语言：简体中文 / English（跟随 LuCI 系统语言，不做繁体）
 - 许可证：Apache-2.0
 
 ## 零、在固件源码树中引入
@@ -185,8 +186,8 @@ ubus -v list luci.wgmanager
 方式二：单独安装 apk
 
 ```sh
-scp luci-app-wgmanager-1.0.0-r17.apk root@<设备IP>:/tmp/
-ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r17.apk'
+scp luci-app-wgmanager-1.0.0-r18.apk root@<设备IP>:/tmp/
+ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r18.apk'
 ```
 
 使用流程：
@@ -205,6 +206,8 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r17
 - 已存在的客户端不会自动补发 IPv6 地址（地址在新增/导入时分配），需要时删除重建或重新导入
 - 无流量曲线，仅显示累计收发字节
 - 公网地址需手动填写；DDNS 场景需自己保持域名解析更新
+- 界面为简/英双语，按 LuCI 系统语言切换；系统语言为繁体时显示简体
+- 英文界面下，后端（`wgmanager.uc`）返回的错误提示仍是中文；菜单项名称固定为 `WireGuard Manager`，不随语言变化
 
 ## 八、后续开发计划
 
@@ -224,9 +227,9 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r17
 
 ### P3（可选）
 
-1. 客户端按需放行局域网访问（`route_allowed_ips` 与防火墙联动）
-2. 服务器多端口/多协议共存（WireGuard + AmneziaWG）
-3. 简繁英多语言（po 化，改为 `luci-i18n-wgmanager-*` 分包）
+1. **待开发**：客户端「允许访问内网」开关 —— 按客户端设置 `route_allowed_ips` 与防火墙联动，只放行该客户端到 LAN 的流量（当前需手动改该客户端的 `AllowedIPs`）
+2. 服务器多端口/多协议共存（WireGuard + AmneziaWG）—— **已评估，暂不做**：多端口需为同一实例额外开 nftables DNAT 入口（可行、零新依赖）；多协议需 `kmod-amneziawg` + `amneziawg-tools` + `luci-proto-amneziawg`，属第三方内核模块依赖，需随内核版本自行维护编译，暂不引入
+3. ~~简繁英多语言（po 化，改为 `luci-i18n-wgmanager-*` 分包）~~（r18 已完成简英双语，前端内置字典，不做繁体）
 4. 单元测试脚本（ucode 纯函数拆分 + host 侧测试）
 
 ## 九、开发注意事项
@@ -237,6 +240,15 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r17
 - 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
 
 ## 十、变更记录
+
+### 1.0.0-r18（简英双语）
+
+- 前端全部界面文案支持简体中文 / English，按 LuCI 系统语言（`L.env.lang` 以 `en` 开头视为英文）自动切换
+- 实现方式为前端内置字典 `T('中文', 'English')`，不引入 `po`/`.lmo` 分包，保持单包安装
+- 覆盖范围：标题、实例下拉、服务器设置全部标签与说明、客户端表格表头、状态文案、二维码/编辑/导入/备份恢复弹窗、确认框与通知提示
+- 菜单项标题固定为 `WireGuard Manager`，兼容中英文界面
+- 未做繁体：系统语言为繁体中文时按简体显示
+- 后端 `wgmanager.uc` 的错误提示未做翻译，英文界面下仍显示中文
 
 ### 1.0.0-r17（IPv6 隧道与接入）
 
