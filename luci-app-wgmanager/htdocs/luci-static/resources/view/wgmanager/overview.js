@@ -619,17 +619,36 @@ return view.extend({
 			]);
 		}
 
-		function renderPeers(peers) {
+		var lastPeers = [];
+		var inFilter = E('input', {
+			'class': 'cbi-input-text', 'type': 'text', 'style': 'margin-bottom:8px',
+			'placeholder': T('按名称、地址或网段过滤', 'Filter by name, address or subnet')
+		});
+		inFilter.addEventListener('input', function() { renderPeers(lastPeers, true); });
+
+		function peerMatches(p, q) {
+			var hay = [ p.name, p.address, p.address6, p.client_allowed_ips, p.remote_subnets ].join(' ').toLowerCase();
+			return hay.indexOf(q) >= 0;
+		}
+
+		function renderPeers(peers, keep) {
+			if (!keep)
+				lastPeers = peers || [];
+			var q = (inFilter.value || '').trim().toLowerCase();
+			var list = q ? lastPeers.filter(function(p) { return peerMatches(p, q); }) : lastPeers;
 			while (tbody.firstChild)
 				tbody.removeChild(tbody.firstChild);
-			if (!peers || !peers.length) {
+			if (!list.length) {
+				var msg = (lastPeers.length && q)
+					? T('没有匹配的客户端', 'No matching clients')
+					: T('暂无客户端，点击上方"添加客户端"创建', 'No clients yet. Use the "Add client" field above.');
 				tbody.appendChild(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td', 'colspan': 6, 'style': 'text-align:center;color:#888' }, [ T('暂无客户端，点击上方"添加客户端"创建', 'No clients yet. Use the "Add client" field above.') ])
+					E('td', { 'class': 'td', 'colspan': 6, 'style': 'text-align:center;color:#888' }, [ msg ])
 				]));
 				return;
 			}
-			for (var i = 0; i < peers.length; i++)
-				tbody.appendChild(peerRow(peers[i]));
+			for (var i = 0; i < list.length; i++)
+				tbody.appendChild(peerRow(list[i]));
 		}
 
 		var inName = E('input', { 'class': 'cbi-input-text', type: 'text', placeholder: T('客户端名称（可选）', 'Client name (optional)') });
@@ -786,7 +805,11 @@ return view.extend({
 
 		renderStatus(st);
 		renderPeers(st.peers || []);
-		poll.add(function() { return self.refresh(); }, 15);
+		poll.add(function() {
+			if (document.hidden)
+				return Promise.resolve();
+			return self.refresh();
+		}, 15);
 		runCheck();
 
 		return E('div', {}, [
@@ -843,6 +866,7 @@ return view.extend({
 						])
 					])
 				]),
+				inFilter,
 				table,
 				E('div', { 'class': 'cbi-page-actions' }, [
 					E('button', { 'class': 'btn cbi-button', 'click': function() { self.refresh(); } }, [ T('刷新状态', 'Refresh status') ])

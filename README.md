@@ -2,9 +2,9 @@
 
 类似 wg-easy 的 WireGuard 服务端管理插件，原生 LuCI 实现，零额外常驻进程。
 
-- 版本：1.0.0-r25
+- 版本：1.0.0-r26
 - 源码目录：`luci-app-wgmanager/`
-- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r25.apk`（约 20KB）
+- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r26.apk`（约 20KB）
 - 菜单入口：网络 → WireGuard Manager
 - 界面语言：简体中文 / English（跟随 LuCI 系统语言，不做繁体）
 - 许可证：Apache-2.0
@@ -64,7 +64,7 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 客户端隔离 | 默认关闭。开启后生成 `wgmanager_isolate_<实例>` 链阻断客户端互访（含彼此声明的对端网段），已建立的连接保留 |
 | 服务端公钥 | 状态区只显示前 10 个字符（悬停看完整值），「复制」复制完整公钥 |
 | 配置备份 / 恢复 | 按实例导出服务器与全部客户端（含私钥）为一份 JSON，可一键恢复到当前实例 |
-| 配置自检 / 一键修复 | 页面加载时检查接口运行态、防火墙段、NAT 规则、路由与客户端元数据；发现问题在顶部提示，托管项可一键修复，共用项只报差异 |
+| 配置自检 / 一键修复 | 页面加载时检查接口运行态、防火墙段（含 UDP 规则 `src`/`proto`、接口是否被其他 zone 引用）、NAT/隔离链、跨实例网段重叠、路由与客户端元数据；发现问题在顶部提示，托管项可一键修复，共用项只报差异 |
 
 首次保存时自动完成：创建对应接口、生成服务器私钥、放行 UDP 端口、创建 `wgmanager_<实例>` 防火墙区域与 wg→wan、wg→lan、lan→wg 转发。
 
@@ -78,6 +78,7 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 二维码 | 前端 `uqr` 渲染 SVG，手机 WireGuard App 扫码即用 |
 | 配置导出 | 弹窗显示完整 `.conf` 文本，提供「复制配置」与「下载 .conf」 |
 | 数据源 | 隧道地址与名称以 `network` 中的 peer 为准（`allowed_ips` / `description`），元数据仅作兜底；手工在 LuCI 修改后按实际值显示 |
+| 列表过滤 | 客户端较多时可按名称、隧道地址、分流域名网段即时过滤（纯前端） |
 | 配置导入 | 粘贴客户端 `.conf`，自动解析私钥/地址/DNS/AllowedIPs 并创建 peer |
 | 客户端编辑 | 修改名称、客户端 `AllowedIPs`（全局 / 仅隧道 / 内网+隧道 / 自定义）、单独 DNS |
 | 客户端侧子网（site-to-site） | 为单个客户端声明对端路由器后面的网段（逗号分隔，v4/v6 均可），写入 peer 的 `allowed_ips` 并自动建路由，本机 LAN 可直接访问；对端路由器需自行开启转发 |
@@ -197,8 +198,8 @@ ubus -v list luci.wgmanager
 方式二：单独安装 apk
 
 ```sh
-scp luci-app-wgmanager-1.0.0-r25.apk root@<设备IP>:/tmp/
-ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r25.apk'
+scp luci-app-wgmanager-1.0.0-r26.apk root@<设备IP>:/tmp/
+ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r26.apk'
 ```
 
 使用流程：
@@ -260,6 +261,15 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r25
 - 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
 
 ## 十、变更记录
+
+### 1.0.0-r26（自检补强与性能优化）
+
+- 自检新增：UDP 放行规则必须 `src=wan`、`proto=udp`；接口被其他 zone 的 `network` 引用（会与独立 zone 策略冲突）；不同实例的隧道网段重叠（路由与 NAT 会互相覆盖）
+- `repair_config` 改为先比对再计数：配置本就一致时 `fixed` 返回空数组，不再把重放动作计入
+- 服务端公钥缓存：按私钥指纹写入元数据 `pub_fp` / `pub_key`，状态轮询不再每次 `wg pubkey`
+- 自检中的 LAN 网段按进程缓存（`iface_cidrs` memo），多客户端不再重复 `ubus call network.interface.lan status`
+- 前端：页面不可见时暂停 15 秒轮询；客户端列表新增过滤框（名称/地址/分流与对端网段）；全部文案简英双语
+- 实测：规则改成 `src=lan` / `proto=tcp` 报 `fw_rule_src` / `fw_rule_proto` 并修复；`wg0` 加入 lan zone 报 `iface_in_other_zone`；创建隧道网段重叠的 `wg1` 报 `iface_subnet_overlap`，删除后归零；配置一致时 `repair_config` 返回空 `fixed`
 
 ### 1.0.0-r25（安全加固：路由器访问控制与客户端隔离）
 
@@ -486,4 +496,12 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r25
 - 关闭隔离：文件只剩 NAT 链，`nft list chain inet fw4 wgmanager_isolate_wg0` 返回 `No such file or directory`（显式回收生效）
 - `allow_router=false`：`uci get firewall.wgmanager_zone_wg0.input` 为 `REJECT`；手工改回 `ACCEPT` 后自检报 `fw_zone_input`，一键修复恢复 `REJECT`，自检归零
 - ACL 调整后 `ubus call luci.wgmanager check_config` 仍正常（root 身份），导出类方法移入写权限组
+
+### 自检补强实测（r26，同设备）
+
+- 规则漂移：`src=lan` + `proto=tcp` → 自检报 `fw_rule_src` / `fw_rule_proto`；一键修复后 `src=wan`、`proto=udp`，归零
+- zone 归属漂移：把 `wg0` 加进 lan zone 的 `network` → 报 `iface_in_other_zone`；移除后归零
+- 跨实例重叠：新建禁用状态的 `wg1` 并设成 `10.8.0.1/24` → `wg0` 报 `iface_subnet_overlap`；删除 `wg1` 后归零，无 uci/nft 残留
+- 公钥缓存：首次 `status` 后元数据出现 `pub_fp` / `pub_key`，后续轮询直接复用
+- 空修复：配置一致时 `repair_config` 返回 `fixed: []`
 

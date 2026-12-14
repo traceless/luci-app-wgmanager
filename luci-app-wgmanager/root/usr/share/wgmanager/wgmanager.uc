@@ -171,6 +171,26 @@ function pubkey(priv) {
 	return trim(run("printf '%s' '" + priv + "' | wg pubkey"));
 }
 
+// 服务端公钥缓存：私钥不变就不必每次 status 都 fork wg pubkey
+function server_pubkey(c, iface) {
+	let priv = iface.sec.private_key ? iface.sec.private_key : '';
+	if (!length(priv))
+		return '';
+	let fp = substr(priv, 0, 6) + ':' + length(priv) + ':' + substr(priv, length(priv) - 6);
+	let m = meta_server(c, iface.name);
+	if (m != null && m.sec.pub_fp == fp && m.sec.pub_key && length(m.sec.pub_key))
+		return m.sec.pub_key;
+	let pub = pubkey(priv);
+	if (m != null && length(pub)) {
+		try {
+			c.set(META, m.name, 'pub_fp', fp);
+			c.set(META, m.name, 'pub_key', pub);
+			c.commit(META);
+		} catch (e) {}
+	}
+	return pub;
+}
+
 function iface_ip(name) {
 	let out = run('ubus call network.interface.' + name + ' status');
 	if (!length(out))
@@ -226,15 +246,22 @@ function wan_ip() {
 }
 
 // 取接口当前地址（带前缀），用于判断客户端侧子网是否与本机网段冲突
+let cidr_cache = {};
+
 function iface_cidrs(name) {
+	if (cidr_cache[name] != null)
+		return cidr_cache[name];
 	let out = [];
 	let raw = run('ubus call network.interface.' + name + ' status');
-	if (!length(raw))
+	if (!length(raw)) {
+		cidr_cache[name] = out;
 		return out;
+	}
 	let j;
 	try {
 		j = json(raw);
 	} catch (e) {
+		cidr_cache[name] = out;
 		return out;
 	}
 	for (let a in j['ipv4-address'] || []) {
@@ -248,6 +275,7 @@ function iface_cidrs(name) {
 			continue;
 		push(out, a.address + '/' + (a.mask != null ? a.mask : '128'));
 	}
+	cidr_cache[name] = out;
 	return out;
 }
 
@@ -379,7 +407,7 @@ function build_client_conf(c, iface_name, pub) {
 	}
 	if (length(endpoint) && index(endpoint, ':') >= 0 && substr(endpoint, 0, 1) != '[')
 		endpoint = '[' + endpoint + ']';
-	let server_pub = pubkey(iface.sec.private_key);
+	let server_pub = server_pubkey(c, iface);
 	let hosts = client_hosts(peer_of(c, iface_name, pub), s);
 	let lines = [];
 	push(lines, '[Interface]');
@@ -465,7 +493,7 @@ function rpc_status(args) {
 		listen_port: iface.sec.listen_port ? iface.sec.listen_port : DEFAULT_PORT,
 		address: iface_v4(iface),
 		address6: iface_v6(iface),
-		server_pubkey: pubkey(iface.sec.private_key),
+		server_pubkey: server_pubkey(c, iface),
 		peers: peers
 	};
 }
@@ -1374,6 +1402,16 @@ function fw_section(c, sid) {
 	return type(s) == 'object' ? s : null;
 }
 
+function fw_digest(c, name) {
+	return sprintf('%J', [
+		fw_section(c, 'wgmanager_rule_' + name),
+		fw_section(c, 'wgmanager_zone_' + name),
+		fw_section(c, 'wgmanager_fwd_wan_' + name),
+		fw_section(c, 'wgmanager_fwd_lan_' + name),
+		fw_section(c, 'wgmanager_fwd_lan2wg_' + name)
+	]);
+}
+
 function read_text(path) {
 	try {
 		let t = fs.readfile(path);
@@ -1416,6 +1454,12 @@ function check_firewall(c, iface, enabled, port, allow_router, out) {
 	else if (('' + (rule.dest_port != null ? rule.dest_port : '')) != port) {
 		push(out, issue('warn', 'fw_rule_port', 'firewall', '', '放行规则端口与当前监听端口 ' + port + ' 不一致', 'firewall'));
 	}
+	if (rule != null) {
+		if (('' + (rule.src != null ? rule.src : '')) != 'wan')
+			push(out, issue('warn', 'fw_rule_src', 'firewall', '', '放行规则的源区域不是 wan', 'firewall'));
+		if (('' + (rule.proto != null ? rule.proto : '')) != 'udp')
+			push(out, issue('warn', 'fw_rule_proto', 'firewall', '', '放行规则的协议不是 udp', 'firewall'));
+	}
 	if (zone == null) {
 		push(out, issue('error', 'fw_zone_missing', 'firewall', '', '缺少防火墙区域 wgmanager_' + name, 'firewall'));
 	}
@@ -1448,6 +1492,44 @@ function check_firewall(c, iface, enabled, port, allow_router, out) {
 		if (l2wg == null)
 			push(miss, 'lan→wg');
 		push(out, issue('warn', 'fw_forward_missing', 'firewall', '', '缺少转发规则：' + join('、', miss), 'firewall'));
+	}
+}
+
+function check_zone_membership(c, iface, out) {
+	let name = iface.name;
+	let self_sid = 'wgmanager_zone_' + name;
+	for (let sid, s in load_all(c, FW)) {
+		if (type(s) != 'object' || s['.type'] != 'zone' || sid == self_sid)
+			continue;
+		for (let n in as_list(s.network)) {
+			if (n == name)
+				push(out, issue('error', 'iface_in_other_zone', 'firewall', '', '接口 ' + name + ' 同时属于区域 ' + (s.name ? s.name : sid) + '，策略会互相覆盖', ''));
+		}
+	}
+}
+
+function check_instance_overlap(c, iface, out) {
+	let mine = [];
+	let mine4 = subnet_of(iface_v4(iface));
+	let mine6 = subnet6_of(iface_v6(iface));
+	if (length(mine4))
+		push(mine, mine4);
+	if (length(mine6))
+		push(mine, mine6);
+	if (!length(mine))
+		return;
+	for (let o in wireguard_ifaces(c)) {
+		if (o.name == iface.name)
+			continue;
+		let other = [];
+		let o4 = subnet_of(iface_v4(o));
+		let o6 = subnet6_of(iface_v6(o));
+		if (length(o4))
+			push(other, o4);
+		if (length(o6))
+			push(other, o6);
+		if (length(other) && subnets_conflict(mine, other))
+			push(out, issue('error', 'iface_subnet_overlap', 'server', '', '隧道网段与实例 ' + o.name + ' 重叠，路由与 NAT 会互相覆盖', ''));
 	}
 }
 
@@ -1597,6 +1679,8 @@ function collect_issues(c, iface) {
 	let m = meta_server(c, iface.name);
 	let allow_router = m != null && m.sec.allow_router == '1';
 	check_firewall(c, iface, enabled, port, allow_router, out);
+	check_zone_membership(c, iface, out);
+	check_instance_overlap(c, iface, out);
 	check_nft(c, iface, enabled, out);
 	check_runtime(c, iface, enabled, port, out);
 	check_clients(c, iface, allow_router, out);
@@ -1628,10 +1712,15 @@ function rpc_repair_config(args) {
 	let isolate = m != null && m.sec.isolate_clients == '1';
 	let fixed = [];
 
+	let fw_before = fw_digest(c, name);
 	apply_firewall(c, name, enabled, port, allow_router);
-	push(fixed, '防火墙区域与转发规则');
+	if (fw_digest(c, name) != fw_before)
+		push(fixed, '防火墙区域与转发规则');
+	let nft_path = '/etc/nftables.d/90-wgmanager-' + name + '.nft';
+	let nft_before = read_text(nft_path);
 	snat_sync(name, subnet_of(iface_v4(iface)), subnet6_of(iface_v6(iface)), enabled && nat, enabled && isolate);
-	push(fixed, 'NAT 与隔离规则');
+	if ((read_text(nft_path) || '') != (nft_before || ''))
+		push(fixed, 'NAT 与隔离规则');
 
 	let now = now_ts();
 	for (let p in peers_of(c, name)) {
