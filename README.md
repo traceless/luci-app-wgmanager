@@ -272,6 +272,10 @@ ssh root@<设备IP> 'opkg install /tmp/luci-app-wgmanager_1.1.0-r4_all.ipk'
 3. ~~二维码弹窗增加下载 `.conf` 文件~~（r5 已完成）
 4. ~~服务端公钥展示与复制~~（r7 已完成）
 5. ~~页面自动刷新（15 秒轮询）~~（r5 已完成）
+6. **待开发**：增删改客户端改用 `wg syncconf` 增量下发，消除「新增客户端瞬间断联」
+   - 现状：`add_client` / `update_client` / `del_client` / `toggle_client` 写完 UCI 后执行 `ifup <wg>`，netifd 会重建整个 wireguard 设备，已建立的会话被清空、必须重新握手（表现为新增客户端时现有客户端断几秒）
+   - 方案：接口已运行时，从 UCI 生成完整 peer 段并 `wg syncconf <wg> <临时文件>`（必要时用 `wg set` 补 `listen-port`/`private-key`），仅在接口未启动或 `syncconf` 失败时回退到 `ifup`；同时需按 `route_allowed_ips` 自行新增/回收对端路由
+   - 验收：客户端 A 保持在线，新增客户端 B，A 的 `latest handshake` 不中断、传输计数不中断
 
 ### P2（功能增强）
 
