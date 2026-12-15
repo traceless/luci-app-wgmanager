@@ -140,12 +140,14 @@ eq(h1.host4, '10.8.0.9', 'hosts_of_allowed 以 peer 地址为准');
 eq(h1.host6, '', 'hosts_of_allowed 无 v6 时为空');
 let h2 = lib.hosts_of_allowed([ '10.8.0.2/32', 'fd00:8::2/128', '192.168.20.0/24' ], '10.8.0.3', 'fd00:8::3');
 eq(h2.host4, '10.8.0.2', 'hosts_of_allowed 双栈 peer 地址');
-eq(h2.host6, '2', 'hosts_of_allowed v6 取 /128');
+eq(h2.host6, 'fd00:8::2', 'hosts_of_allowed v6 取完整 /128 地址');
 let h3 = lib.hosts_of_allowed([ '192.168.20.0/24' ], '10.8.0.2', 'fd00:8::2');
 eq(h3.host4, '10.8.0.2', 'hosts_of_allowed 无 /32 时回退元数据');
 eq(h3.host6, 'fd00:8::2', 'hosts_of_allowed 无 /128 时回退元数据');
 let h4 = lib.hosts_of_allowed([], null, null);
 eq(h4.host4, '', 'hosts_of_allowed 空输入');
+eq(lib.remote_subnets_of([ '10.8.0.2/32', 'fd00:8::2/128', '192.168.20.0/24' ], '10.8.0.2', 'fd00:8::2'),
+	'192.168.20.0/24', 'remote_subnets_of 排除自身 v6 地址');
 
 // ---- 实例网段与端口分配 ----
 eq(lib.next_free_subnet([]), '10.8.0.1/24', 'next_free_subnet 空环境取 10.8');

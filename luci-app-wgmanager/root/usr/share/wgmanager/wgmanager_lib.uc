@@ -399,7 +399,7 @@ export function hosts_of_allowed(allowed, fallback4, fallback6) {
 		let bits = length(p) > 1 ? p[1] : '';
 		if (index(a, ':') >= 0) {
 			if (!length(host6) && bits == '128')
-				host6 = v6_host(a);
+				host6 = lower_hex(trim(p[0]));
 		}
 		else if (!length(host4) && bits == '32') {
 			host4 = ip_only(a);

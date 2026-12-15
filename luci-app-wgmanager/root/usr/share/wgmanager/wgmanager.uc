@@ -713,6 +713,17 @@ function rpc_add_client(args) {
 	if (length(err))
 		fail(err);
 
+	let ips = trim(args != null && args.allowed_ips != null ? '' + args.allowed_ips : '');
+	if (!length(ips))
+		ips = '0.0.0.0/0';
+	if (!valid_allowed_list(ips))
+		fail('AllowedIPs 格式无效，例如 0.0.0.0/0 或 192.168.5.0/24,10.8.0.0/24');
+	let dns = trim(args != null && args.dns != null ? '' + args.dns : '');
+	let exp_raw = args != null && args.expires != null ? trim('' + args.expires) : '';
+	if (length(exp_raw) && !match(exp_raw, /^[0-9]+$/))
+		fail('到期时间格式无效');
+	let expires = length(exp_raw) ? int(exp_raw) : 0;
+
 	let sid = c.add(NET, 'wireguard_' + iface.name);
 	if (type(sid) != 'string' || !length(sid))
 		fail('写入客户端失败');
@@ -736,6 +747,11 @@ function rpc_add_client(args) {
 		c.set(META, secret, 'address6', ip6);
 	if (length(psk))
 		c.set(META, secret, 'preshared_key', psk);
+	c.set(META, secret, 'client_allowed_ips', ips);
+	c.set(META, secret, 'client_dns', dns);
+	c.set(META, secret, 'expires', expires > 0 ? '' + expires : '');
+	if (expires > 0 && expires <= now_ts())
+		c.set(NET, sid, 'disabled', '1');
 
 	c.commit(NET);
 	c.commit(META);

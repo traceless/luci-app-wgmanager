@@ -2,9 +2,9 @@
 
 类似 wg-easy 的 WireGuard 服务端管理插件，原生 LuCI 实现，零额外常驻进程。
 
-- 版本：1.0.0-r26
+- 版本：1.0.0-r30
 - 源码目录：`luci-app-wgmanager/`
-- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r26.apk`（约 20KB）
+- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r30.apk`（约 20KB）
 - 菜单入口：网络 → WireGuard Manager
 - 界面语言：简体中文 / English（跟随 LuCI 系统语言，不做繁体）
 - 许可证：Apache-2.0
@@ -72,13 +72,13 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 
 | 功能 | 说明 |
 |---|---|
-| 添加 | 自动生成密钥对 + 预共享密钥，自动分配隧道地址（2–254） |
+| 添加 | 点击筛选行右侧的「添加客户端」按钮，弹出与编辑一致的完整表单（名称、分流、DNS、客户端侧子网、到期时间），自动生成密钥对 + 预共享密钥并分配隧道地址（2–254），保存后弹出二维码 |
 | 启用/禁用 | 保留配置，只切换 `disabled` |
 | 删除 | 同时清理运行时 peer 与私钥记录 |
 | 二维码 | 前端 `uqr` 渲染 SVG，手机 WireGuard App 扫码即用 |
 | 配置导出 | 弹窗显示完整 `.conf` 文本，提供「复制配置」与「下载 .conf」 |
 | 数据源 | 隧道地址与名称以 `network` 中的 peer 为准（`allowed_ips` / `description`），元数据仅作兜底；手工在 LuCI 修改后按实际值显示 |
-| 列表过滤 | 客户端较多时可按名称、隧道地址、分流域名网段即时过滤（纯前端） |
+| 列表分页与过滤 | 默认每页 10 条（可选 10/20/50/100），按名称、隧道地址、分流与对端网段即时过滤；顺序为客户端创建顺序 |
 | 配置导入 | 粘贴客户端 `.conf`，自动解析私钥/地址/DNS/AllowedIPs 并创建 peer |
 | 客户端编辑 | 修改名称、客户端 `AllowedIPs`（全局 / 仅隧道 / 内网+隧道 / 自定义）、单独 DNS |
 | 客户端侧子网（site-to-site） | 为单个客户端声明对端路由器后面的网段（逗号分隔，v4/v6 均可），写入 peer 的 `allowed_ips` 并自动建路由，本机 LAN 可直接访问；对端路由器需自行开启转发 |
@@ -198,8 +198,8 @@ ubus -v list luci.wgmanager
 方式二：单独安装 apk
 
 ```sh
-scp luci-app-wgmanager-1.0.0-r26.apk root@<设备IP>:/tmp/
-ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r26.apk'
+scp luci-app-wgmanager-1.0.0-r30.apk root@<设备IP>:/tmp/
+ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r30.apk'
 ```
 
 使用流程：
@@ -261,6 +261,31 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r26
 - 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
 
 ## 十、变更记录
+
+### 1.0.0-r30（客户端区域布局精简）
+
+- 去掉「添加客户端」标题行与说明文字，「添加客户端」「导入配置」两个按钮移到筛选输入框右侧，同一行展示
+- 筛选输入框宽度定为 200px
+
+### 1.0.0-r29（添加流程、列表交互与 IPv6 地址修复）
+
+- 「添加客户端」改为按钮，点击弹出与「编辑客户端」一致的完整表单（名称、客户端 AllowedIPs、DNS、客户端侧子网、到期时间）；保存后自动生成密钥并弹出配置二维码
+- `add_client` 支持 `allowed_ips` / `dns` / `expires` / `remote_subnets` 参数，校验规则与 `update_client` 一致；到期时间早于当前时直接创建为禁用状态
+- 客户端列表：过滤框左侧新增「筛选」标题；分页控件移到表格下方；每页条数选择框宽度收窄
+- 修复 IPv6 客户端地址处理：`hosts_of_allowed` 改为返回完整 `/128` 地址（此前只取末段），修正四处问题——导出配置的 `Address` 出现 `2/128`、列表 IPv6 地址只显示末段、编辑客户端会把 `allowed_ips` 写成 `2/128`、对端网段列表把自己 v6 地址误算进去
+- 单测增至 99 项
+
+### 1.0.0-r28（状态配色与分页默认值）
+
+- 「当前状态」中运行状态单独着色：`运行中` 为绿色加粗，其余状态保持默认颜色
+- 客户端列表默认每页 10 条，可选 10 / 20 / 50 / 100
+
+### 1.0.0-r27（客户端列表分页）
+
+- 客户端列表新增分页：每页 20 / 50 / 100（默认 20），提供「上一页 / 下一页」与「第 x / y 页 · 共 N 个」统计；过滤、翻页、增删客户端后自动校正页码
+- 每次刷新只重建当前页（行数 ≤ 页容量），不再随客户端总数增长；握手、收发等实时列随页重建自然更新
+- 排序维持创建顺序（`network` 中 peer 段的插入顺序，最早的在前，新客户端追加在末尾），分页不改变顺序
+- 实测：JS 语法检查通过；安装 r27 后设备自检 0 问题（前端分页与过滤待浏览器验证）
 
 ### 1.0.0-r26（自检补强与性能优化）
 

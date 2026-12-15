@@ -11,7 +11,7 @@ var callInstances = rpc.declare({ object: 'luci.wgmanager', method: 'list_instan
 var callCreate = rpc.declare({ object: 'luci.wgmanager', method: 'create_instance', params: [ 'name' ] });
 var callDeleteInstance = rpc.declare({ object: 'luci.wgmanager', method: 'delete_instance', params: [ 'iface' ] });
 var callSave = rpc.declare({ object: 'luci.wgmanager', method: 'save_server', params: [ 'data' ] });
-var callAdd = rpc.declare({ object: 'luci.wgmanager', method: 'add_client', params: [ 'iface', 'name' ] });
+var callAdd = rpc.declare({ object: 'luci.wgmanager', method: 'add_client', params: [ 'iface', 'name', 'allowed_ips', 'dns', 'expires', 'remote_subnets' ] });
 var callDel = rpc.declare({ object: 'luci.wgmanager', method: 'del_client', params: [ 'iface', 'pubkey' ] });
 var callToggle = rpc.declare({ object: 'luci.wgmanager', method: 'toggle_client', params: [ 'iface', 'pubkey', 'disabled' ] });
 var callUpdate = rpc.declare({ object: 'luci.wgmanager', method: 'update_client', params: [ 'iface', 'pubkey', 'name', 'allowed_ips', 'dns', 'expires', 'remote_subnets' ] });
@@ -345,32 +345,35 @@ return view.extend({
 			]);
 		}
 
-		function showEdit(p) {
-			var nameIn = E('input', { 'class': 'cbi-input-text', 'value': p.name || '' });
+		function showClientForm(p) {
+			var isNew = !p;
+			var nameIn = E('input', { 'class': 'cbi-input-text', 'value': p ? (p.name || '') : '' });
 			var allowedIn = E('input', {
 				'class': 'cbi-input-text',
-				'value': p.client_allowed_ips || '0.0.0.0/0'
+				'value': p ? (p.client_allowed_ips || '0.0.0.0/0') : '0.0.0.0/0'
 			});
 			var dnsIn = E('input', {
 				'class': 'cbi-input-text',
-				'value': p.client_dns || '',
+				'value': p ? (p.client_dns || '') : '',
 				'placeholder': T('留空则使用服务器全局 DNS', 'Empty uses the server-wide DNS')
 			});
 			var expIn = E('input', {
 				'class': 'cbi-input-text',
 				'type': 'date',
-				'value': p.expires ? fmtDate(p.expires) : ''
+				'value': p && p.expires ? fmtDate(p.expires) : ''
 			});
 			var remoteIn = E('input', {
 				'class': 'cbi-input-text',
-				'value': p.remote_subnets || '',
+				'value': p ? (p.remote_subnets || '') : '',
 				'placeholder': T('留空表示不启用，例如 192.168.10.0/24', 'Leave empty to disable, e.g. 192.168.10.0/24')
 			});
 			function preset(val) {
 				allowedIn.value = val;
 			}
 			var tunnel4 = cfg.subnet || '10.8.0.0/24';
-			ui.showModal(T('编辑客户端 - ', 'Edit client - ') + (p.name || ''), [
+			ui.showModal(isNew
+				? T('添加客户端', 'Add client')
+				: T('编辑客户端 - ', 'Edit client - ') + (p.name || ''), [
 				E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title' }, [ T('名称', 'Name') ]),
 					E('div', { 'class': 'cbi-value-field' }, [ nameIn ])
@@ -408,13 +411,22 @@ return view.extend({
 				E('div', { 'class': 'right' }, [
 					E('button', { 'class': 'btn', 'style': 'margin-right:8px', 'click': function() { ui.hideModal(); } }, [ T('取消', 'Cancel') ]),
 					E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function() {
-						callUpdate(currentIface, p.pubkey, nameIn.value, allowedIn.value, dnsIn.value, dateToTs(expIn.value), remoteIn.value).then(function(res) {
+						var req = isNew
+							? callAdd(currentIface, nameIn.value, allowedIn.value, dnsIn.value, dateToTs(expIn.value), remoteIn.value)
+							: callUpdate(currentIface, p.pubkey, nameIn.value, allowedIn.value, dnsIn.value, dateToTs(expIn.value), remoteIn.value);
+						req.then(function(res) {
 							if (!res || res.ok === false) {
 								notify((res && res.error) || T('保存失败', 'Save failed'), 'danger');
 								return;
 							}
 							ui.hideModal();
-							notify(T('已更新客户端配置', 'Client configuration updated'), 'success');
+							if (isNew) {
+								notify(T('已添加客户端 ', 'Client added: ') + res.name, 'success');
+								showConfig(res.name, res.config, res.address);
+							}
+							else {
+								notify(T('已更新客户端配置', 'Client configuration updated'), 'success');
+							}
 							self.refresh();
 						}).catch(function(e) {
 							notify(T('保存失败: ', 'Save failed: ') + e, 'danger');
@@ -422,6 +434,14 @@ return view.extend({
 					} }, [ T('保存', 'Save') ])
 				])
 			]);
+		}
+
+		function showEdit(p) {
+			showClientForm(p);
+		}
+
+		function showAdd() {
+			showClientForm(null);
 		}
 
 		function showImport() {
@@ -620,25 +640,68 @@ return view.extend({
 		}
 
 		var lastPeers = [];
+		var pageSize = 10;
+		var page = 1;
 		var inFilter = E('input', {
-			'class': 'cbi-input-text', 'type': 'text', 'style': 'margin-bottom:8px',
+			'class': 'cbi-input-text', 'type': 'text', 'style': 'width:200px;max-width:200px',
 			'placeholder': T('按名称、地址或网段过滤', 'Filter by name, address or subnet')
 		});
-		inFilter.addEventListener('input', function() { renderPeers(lastPeers, true); });
+		inFilter.addEventListener('input', function() {
+			page = 1;
+			renderPeers(lastPeers, true);
+		});
+
+		var selPageSize = E('select', {
+			'class': 'cbi-input-select', 'style': 'width:72px;min-width:0',
+			'change': function() {
+				pageSize = parseInt(this.value, 10) || 10;
+				page = 1;
+				renderPeers(lastPeers, true);
+			}
+		}, [ '10', '20', '50', '100' ].map(function(n) {
+			return E('option', { 'value': n }, [ n ]);
+		}));
+		selPageSize.value = String(pageSize);
+		var btnPrev = E('button', {
+			'class': 'btn cbi-button', 'style': 'margin-left:6px',
+			'click': function() { if (page > 1) { page--; renderPeers(lastPeers, true); } }
+		}, [ T('上一页', 'Prev') ]);
+		var btnNext = E('button', {
+			'class': 'btn cbi-button', 'style': 'margin-left:4px',
+			'click': function() { page++; renderPeers(lastPeers, true); }
+		}, [ T('下一页', 'Next') ]);
+		var pageInfo = E('span', { 'style': 'margin-left:8px;color:#666;font-size:12px' }, [ '' ]);
+
+		function updatePager(total) {
+			var pages = Math.max(1, Math.ceil(total / pageSize));
+			btnPrev.disabled = page <= 1;
+			btnNext.disabled = page >= pages;
+			pageInfo.textContent = T('第 ' + page + ' / ' + pages + ' 页 · 共 ' + total + ' 个',
+				'Page ' + page + ' of ' + pages + ' · ' + total);
+		}
 
 		function peerMatches(p, q) {
 			var hay = [ p.name, p.address, p.address6, p.client_allowed_ips, p.remote_subnets ].join(' ').toLowerCase();
 			return hay.indexOf(q) >= 0;
 		}
 
+		// 每次刷新只重建当前页，行数受 pageSize 限制
 		function renderPeers(peers, keep) {
 			if (!keep)
 				lastPeers = peers || [];
 			var q = (inFilter.value || '').trim().toLowerCase();
 			var list = q ? lastPeers.filter(function(p) { return peerMatches(p, q); }) : lastPeers;
+			var pages = Math.max(1, Math.ceil(list.length / pageSize));
+			if (page > pages)
+				page = pages;
+			if (page < 1)
+				page = 1;
+			var start = (page - 1) * pageSize;
+			var slice = list.slice(start, start + pageSize);
+			updatePager(list.length);
 			while (tbody.firstChild)
 				tbody.removeChild(tbody.firstChild);
-			if (!list.length) {
+			if (!slice.length) {
 				var msg = (lastPeers.length && q)
 					? T('没有匹配的客户端', 'No matching clients')
 					: T('暂无客户端，点击上方"添加客户端"创建', 'No clients yet. Use the "Add client" field above.');
@@ -647,22 +710,8 @@ return view.extend({
 				]));
 				return;
 			}
-			for (var i = 0; i < list.length; i++)
-				tbody.appendChild(peerRow(list[i]));
-		}
-
-		var inName = E('input', { 'class': 'cbi-input-text', type: 'text', placeholder: T('客户端名称（可选）', 'Client name (optional)') });
-
-		function addClient() {
-			return callAdd(currentIface, inName.value).then(function(res) {
-				if (!res || res.ok === false) {
-					notify((res && res.error) || T('添加失败', 'Add failed'), 'danger');
-					return;
-				}
-				inName.value = '';
-				showConfig(res.name, res.config, res.address);
-				self.refresh();
-			});
+			for (var i = 0; i < slice.length; i++)
+				tbody.appendChild(peerRow(slice[i]));
 		}
 
 		var table = E('table', { 'class': 'table' }, [
@@ -788,7 +837,11 @@ return view.extend({
 			var text = T('未配置', 'Not configured');
 			if (s && s.exists)
 				text = s.running ? T('运行中', 'Running') : (s.enabled ? T('已启用但未运行', 'Enabled but not running') : T('未启用', 'Disabled'));
-			statusNode.textContent = T('当前状态：', 'Status: ') + text;
+			statusNode.textContent = '';
+			statusNode.appendChild(E('span', {}, [ T('当前状态：', 'Status: ') ]));
+			statusNode.appendChild(E('span', {
+				'style': (s && s.exists && s.running) ? 'color:#2e7d32;font-weight:600' : ''
+			}, [ text ]));
 			serverPub = s && s.server_pubkey ? s.server_pubkey : '';
 			pubNode.textContent = shortKey(serverPub);
 			pubNode.title = serverPub;
@@ -855,19 +908,17 @@ return view.extend({
 
 			E('h3', {}, [ T('客户端', 'Clients') ]),
 			E('div', { 'class': 'cbi-map' }, [
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, [ T('添加客户端', 'Add client') ]),
-					E('div', { 'class': 'cbi-value-field' }, [
-						inName,
-						E('button', { 'class': 'btn cbi-button cbi-button-add', 'style': 'margin-left:8px', 'click': addClient }, [ T('添加', 'Add') ]),
-						E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': showImport }, [ T('导入配置', 'Import config') ]),
-						E('div', { 'class': 'cbi-value-description' }, [
-							T('自动生成密钥对与预共享密钥，添加后弹出配置二维码', 'Keys and a preshared key are generated automatically; the QR code pops up after adding')
-						])
-					])
+				E('div', { 'style': 'display:flex;align-items:center;flex-wrap:wrap;margin-bottom:8px' }, [
+					E('span', { 'style': 'margin-right:8px;font-size:13px;color:#666;white-space:nowrap' }, [ T('筛选', 'Filter') ]),
+					inFilter,
+					E('button', { 'class': 'btn cbi-button cbi-button-add', 'style': 'margin-left:8px', 'click': showAdd }, [ T('添加客户端', 'Add client') ]),
+					E('button', { 'class': 'btn cbi-button', 'style': 'margin-left:8px', 'click': showImport }, [ T('导入配置', 'Import config') ])
 				]),
-				inFilter,
 				table,
+				E('div', { 'style': 'display:flex;align-items:center;flex-wrap:wrap;margin-top:8px' }, [
+					E('span', { 'style': 'font-size:12px;color:#666;margin-right:6px' }, [ T('每页', 'Per page') ]),
+					selPageSize, btnPrev, btnNext, pageInfo
+				]),
 				E('div', { 'class': 'cbi-page-actions' }, [
 					E('button', { 'class': 'btn cbi-button', 'click': function() { self.refresh(); } }, [ T('刷新状态', 'Refresh status') ])
 				])
