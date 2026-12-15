@@ -2,9 +2,9 @@
 
 类似 wg-easy 的 WireGuard 服务端管理插件，原生 LuCI 实现，零额外常驻进程。
 
-- 版本：1.1.0-r1
+- 版本：1.1.0-r2
 - 源码目录：`luci-app-wgmanager/`
-- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.1.0-r1.apk`（约 20KB）；23.05/24.10 源码树内编译得到 `luci-app-wgmanager_1.1.0-r1_all.ipk`
+- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.1.0-r2.apk`（约 30KB）；23.05/24.10 源码树内编译得到 `luci-app-wgmanager_1.1.0-r2_all.ipk`
 - 菜单入口：网络 → WireGuard Manager
 - 界面语言：简体中文 / English（跟随 LuCI 系统语言，不做繁体）
 - 许可证：Apache-2.0
@@ -94,6 +94,7 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 自动刷新 | 前端每 15 秒轮询一次状态，无需手动刷新页面 |
 | 分流 | 展示每个客户端的 `AllowedIPs`，多网段换行显示；有对端网段时下方追加「对端网段」 |
 | 到期 | 显示在「最近握手」列内（`到期：YYYY-MM-DD`），已过期标红 |
+| 插件版本 | 页面标题右侧小号灰字（`v1.1.0-r2`），取自 `/usr/share/wgmanager/version`（打包时写入），与「当前状态」行分开显示 |
 
 ## 三、依赖
 
@@ -198,8 +199,8 @@ ubus -v list luci.wgmanager
 方式二：单独安装（25.12 / apk）
 
 ```sh
-scp luci-app-wgmanager-1.1.0-r1.apk root@<设备IP>:/tmp/
-ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.1.0-r1.apk'
+scp luci-app-wgmanager-1.1.0-r2.apk root@<设备IP>:/tmp/
+ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.1.0-r2.apk'
 ```
 
 方式三：23.05 / 24.10（opkg）
@@ -211,10 +212,10 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.1.0-r1.
 # 在该源码树根目录执行：
 make package/luci-app-wgmanager/compile V=s
 # 产物：
-# bin/packages/<arch>/base/luci-app-wgmanager_1.1.0-r1_all.ipk
+# bin/packages/<arch>/base/luci-app-wgmanager_1.1.0-r2_all.ipk
 
-scp bin/packages/<arch>/base/luci-app-wgmanager_1.1.0-r1_all.ipk root@<设备IP>:/tmp/
-ssh root@<设备IP> 'opkg install /tmp/luci-app-wgmanager_1.1.0-r1_all.ipk'
+scp bin/packages/<arch>/base/luci-app-wgmanager_1.1.0-r2_all.ipk root@<设备IP>:/tmp/
+ssh root@<设备IP> 'opkg install /tmp/luci-app-wgmanager_1.1.0-r2_all.ipk'
 ```
 
 依赖 `luci-base`、`luci-lib-uqr`、`wireguard-tools`、`kmod-wireguard`、`ucode`、`ucode-mod-fs`、`ucode-mod-uci` 在 23.05/24.10 均存在；`opkg` 会自动拉取。不支持 21.02 及更早版本（默认 fw3，没有 `/etc/nftables.d` 与 fw4 的 zone 模型）。
@@ -281,6 +282,12 @@ ssh root@<设备IP> 'opkg install /tmp/luci-app-wgmanager_1.1.0-r1_all.ipk'
 - 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
 
 ## 十、变更记录
+
+### 1.1.0-r2（页面显示版本号）
+
+- 打包时把 `$(PKG_VERSION)-r$(PKG_RELEASE)` 写入 `/usr/share/wgmanager/version`，`get_config` 增加 `version` 字段
+- 页面标题右侧以小号灰字显示 `v1.1.0-r2`；不放在「当前状态」行里，避免与运行状态混淆，也不新增占位行
+- 版本文件缺失（旧包或手工拷贝）时前端不显示，不影响其他功能
 
 ### 1.1.0-r1（缺陷排查修复：P1 五项 + P2 六项）
 
@@ -586,5 +593,6 @@ P2（健壮性与防护）：
 - 备份校验（基于真实备份改坏后恢复，5 种都整份拒绝且配置未变）：地址重复、公钥重复、IPv6 前缀不一致、服务器前缀非 /24、地址越出隧道网段
 - 新建实例 `wg9`：一次调用即生成 `wgmanager_rule_wg9`（udp 51821）、`wgmanager_zone_wg9`（input `REJECT`、masq `0`）与三段转发，元数据 `allow_router`/`isolate_clients` 默认 `0`；自检 0 问题；删除后 firewall 中 `wg9` 残留为 0
 - 全部测试后 `peers` 仍为 4，`check_config` 0 问题
+- 版本显示（1.1.0-r2）：设备上 `/usr/share/wgmanager/version` 为 `1.1.0-r2`，`get_config` 返回 `version: "1.1.0-r2"`，页面脚本已包含版本节点渲染
 - 单测：`tests/test_lib.uc` 109 项全部通过
 

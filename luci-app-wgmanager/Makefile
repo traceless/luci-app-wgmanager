@@ -5,7 +5,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-wgmanager
 PKG_VERSION:=1.1.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_LICENSE:=Apache-2.0
 PKGARCH:=all
@@ -45,6 +45,7 @@ define Package/luci-app-wgmanager/install
 	$(INSTALL_DATA) ./root/usr/share/wgmanager/wgmanager_lib.uc $(1)/usr/share/wgmanager/
 	$(INSTALL_BIN) ./root/usr/share/wgmanager/expire.sh $(1)/usr/share/wgmanager/
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/wgmanager/overview.js $(1)/www/luci-static/resources/view/wgmanager/
+	echo "$(PKG_VERSION)-r$(PKG_RELEASE)" > $(1)/usr/share/wgmanager/version
 endef
 
 define Package/luci-app-wgmanager/postinst

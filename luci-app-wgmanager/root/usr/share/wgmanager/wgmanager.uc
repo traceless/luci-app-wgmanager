@@ -29,6 +29,16 @@ function fail(msg) {
 	respond({ ok: false, error: msg });
 }
 
+// 版本号由打包时写入，前端只在页面标题旁展示
+function pkg_version() {
+	try {
+		let v = fs.readfile('/usr/share/wgmanager/version');
+		return type(v) == 'string' ? trim(v) : '';
+	} catch (e) {
+		return '';
+	}
+}
+
 function run(cmd) {
 	let p = fs.popen(cmd + ' 2>/dev/null', 'r');
 	if (p == null)
@@ -532,6 +542,7 @@ function rpc_get_config(args) {
 		isolate_clients: ms.isolate_clients == '1',
 		mtu: mtu,
 		lan_cidrs: iface_cidrs('lan'),
+		version: pkg_version(),
 		enabled: iface != null && iface.sec.disabled != '1'
 	};
 }

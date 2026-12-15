@@ -893,7 +893,10 @@ return view.extend({
 		runCheck();
 
 		return E('div', {}, [
-			E('h2', {}, [ T('WireGuard 管理', 'WireGuard Manager') ]),
+			E('h2', {}, [
+				T('WireGuard 管理', 'WireGuard Manager'),
+				cfg.version ? E('span', { 'style': 'margin-left:8px;font-size:12px;color:#888;font-weight:400' }, [ 'v' + cfg.version ]) : ''
+			]),
 			E('p', { 'style': 'color:#666;margin-bottom:4px' }, [ statusNode ]),
 			E('p', { 'style': 'color:#666' }, [ T('服务端公钥：', 'Server public key: '), pubNode, pubCopy ]),
 			checkBar,
