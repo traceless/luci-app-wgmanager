@@ -4,7 +4,7 @@
 
 - 版本：1.1.0-r4
 - 源码目录：`luci-app-wgmanager/`
-- 编译产物：`bin/packages/<arch>/wgwebui/luci-app-wgmanager-1.1.0-r4.apk`（约 32KB，走 feed 时在 `wgwebui/` 子目录；直接放进 `package/` 则在 `base/`）；23.05/24.10 源码树内编译得到 `luci-app-wgmanager_1.1.0-r4_all.ipk`
+- 编译产物：`bin/packages/<arch>/luci-app-wgmanager/luci-app-wgmanager-1.1.0-r4.apk`（约 32KB，走 feed 时在 feed 名子目录；直接放进 `package/` 则在 `base/`）；23.05/24.10 源码树内编译得到 `luci-app-wgmanager_1.1.0-r4_all.ipk`
 - 菜单入口：网络 → WireGuard Manager
 - 界面语言：简体中文 / English（跟随 LuCI 系统语言，不做繁体）
 - 许可证：Apache-2.0
@@ -14,8 +14,8 @@
 作为 feed 引入（推荐，便于跟随更新）：
 
 ```sh
-echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.default
-./scripts/feeds update wgwebui
+echo 'src-git luci-app-wgmanager https://github.com/traceless/luci-app-wgmanager.git' >> feeds.conf.default
+./scripts/feeds update luci-app-wgmanager
 ./scripts/feeds install luci-app-wgmanager
 ```
 
@@ -222,13 +222,13 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.1.0-r4.
 这两个版本使用 opkg，产物是 `.ipk`，且必须在对应版本的源码树内编译（不能把 25.12 的 `.apk` 装到 24.10）：
 
 ```sh
-# 推荐先 `./scripts/feeds update wgwebui && ./scripts/feeds install luci-app-wgmanager`
+# 推荐先 `./scripts/feeds update luci-app-wgmanager && ./scripts/feeds install luci-app-wgmanager`
 # 若直接把 luci-app-wgmanager/ 放进 package/ 则下一条改用 make package/luci-app-wgmanager/compile
-make package/feeds/wgwebui/luci-app-wgmanager/compile V=s
+make package/feeds/luci-app-wgmanager/luci-app-wgmanager/compile V=s
 # 产物（走 feed 时在 feeds/<feed> 子目录下）：
-# bin/packages/<arch>/wgwebui/luci-app-wgmanager_1.1.0-r4_all.ipk
+# bin/packages/<arch>/luci-app-wgmanager/luci-app-wgmanager_1.1.0-r4_all.ipk
 
-scp bin/packages/<arch>/wgwebui/luci-app-wgmanager_1.1.0-r4_all.ipk root@<设备IP>:/tmp/
+scp bin/packages/<arch>/luci-app-wgmanager/luci-app-wgmanager_1.1.0-r4_all.ipk root@<设备IP>:/tmp/
 ssh root@<设备IP> 'opkg install /tmp/luci-app-wgmanager_1.1.0-r4_all.ipk'
 ```
 
@@ -293,7 +293,7 @@ ssh root@<设备IP> 'opkg install /tmp/luci-app-wgmanager_1.1.0-r4_all.ipk'
 - ucode 后端改动后需 `/etc/init.d/rpcd reload` 才会生效
 - 纯函数在 `root/usr/share/wgmanager/wgmanager_lib.uc`（不依赖 uci / 文件系统 / 外部命令），单元测试在 `tests/test_lib.uc`
 - 后端分层：入口 `wgmanager.uc` 只做方法分发；业务在 `wgmanager_server.uc` / `wgmanager_client.uc` / `wgmanager_backup.uc` / `wgmanager_check.uc`；`wgmanager_rpc.uc` 是传输层（respond/fail/参数/版本）；`wgmanager_fw.uc`（防火墙）、`wgmanager_store.uc`（uci 与元数据）、`wgmanager_lib.uc`（纯函数）；新增文件必须同步 `Makefile` 的 `INSTALL_DATA`，否则运行期 import 失败（表现为 ubus 无响应）
-- 跑测试：`staging_dir/hostpkg/bin/ucode feeds/wgwebui/luci-app-wgmanager/tests/test_lib.uc`（host 侧，测试文件不随包安装）
+- 跑测试：`staging_dir/hostpkg/bin/ucode feeds/luci-app-wgmanager/luci-app-wgmanager/tests/test_lib.uc`（host 侧，测试文件不随包安装）
 - 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
 
 ## 十、变更记录
