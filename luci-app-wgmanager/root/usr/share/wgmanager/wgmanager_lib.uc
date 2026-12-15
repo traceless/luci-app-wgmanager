@@ -412,6 +412,18 @@ export function hosts_of_allowed(allowed, fallback4, fallback6) {
 	return { host4: host4, host6: host6 };
 }
 
+// 服务端 peer 的 allowed_ips = 客户端隧道地址 + 客户端侧子网
+export function peer_allowed(host4, host6, raw) {
+	let out = [];
+	if (length(host4))
+		push(out, host4 + '/32');
+	if (length(host6))
+		push(out, host6 + '/128');
+	for (let s in parse_cidr_list(raw))
+		push(out, s);
+	return out;
+}
+
 export function conf_field(text, key) {	for (let line in split(text, '\n')) {
 		let t = trim(line);
 		let eq = index(t, '=');

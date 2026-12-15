@@ -2,9 +2,9 @@
 
 类似 wg-easy 的 WireGuard 服务端管理插件，原生 LuCI 实现，零额外常驻进程。
 
-- 版本：1.1.0-r3
+- 版本：1.1.0-r4
 - 源码目录：`luci-app-wgmanager/`
-- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.1.0-r3.apk`（约 31KB）；23.05/24.10 源码树内编译得到 `luci-app-wgmanager_1.1.0-r3_all.ipk`
+- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.1.0-r4.apk`（约 32KB）；23.05/24.10 源码树内编译得到 `luci-app-wgmanager_1.1.0-r4_all.ipk`
 - 菜单入口：网络 → WireGuard Manager
 - 界面语言：简体中文 / English（跟随 LuCI 系统语言，不做繁体）
 - 许可证：Apache-2.0
@@ -29,14 +29,18 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
        └─ ubus (rpcd)
             └─ /usr/libexec/rpcd/luci.wgmanager  (shell 分发)
                  └─ /usr/share/wgmanager/       (ucode，按职责分层，单向依赖)
-                      ├─ wgmanager.uc         RPC 业务：服务器/客户端/备份/实例
+                      ├─ wgmanager.uc         入口：读取方法名与参数，分发到下列模块
+                      ├─ wgmanager_rpc.uc     传输层：respond/fail、参数解析、版本读取
+                      ├─ wgmanager_server.uc  服务器与实例：状态、设置、多实例增删
+                      ├─ wgmanager_client.uc  客户端：增删改、启停、导入导出、到期检查
+                      ├─ wgmanager_backup.uc  备份恢复：整实例导出、校验后恢复
                       ├─ wgmanager_check.uc   配置自检与修复（check_config / repair_config）
                       ├─ wgmanager_fw.uc      防火墙段与 nftables（区域、转发、NAT、隔离链）
                       ├─ wgmanager_store.uc   uci 读写、实例/peer/密钥元数据、网段判断
                       └─ wgmanager_lib.uc     纯函数（无 uci/文件系统依赖，可 host 侧单测）
 ```
 
-依赖方向固定为 `wgmanager.uc → wgmanager_check.uc → wgmanager_fw.uc → wgmanager_store.uc → wgmanager_lib.uc`，不反向引用；`WG_IFACE`/`NET`/`META`/`FW`/`DEFAULT_*` 常量只在 store 定义一次，其他模块统一 import。
+依赖方向固定为 `入口 → 业务(server/client/backup/check) → fw/store → lib`，`rpc` 只被业务导入，不反向引用；`WG_IFACE`/`NET`/`META`/`FW`/`DEFAULT_*` 常量只在 store 定义一次，其他模块统一 import。
 
 后端实际操作：
 
@@ -209,8 +213,8 @@ ubus -v list luci.wgmanager
 方式二：单独安装（25.12 / apk）
 
 ```sh
-scp luci-app-wgmanager-1.1.0-r3.apk root@<设备IP>:/tmp/
-ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.1.0-r3.apk'
+scp luci-app-wgmanager-1.1.0-r4.apk root@<设备IP>:/tmp/
+ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.1.0-r4.apk'
 ```
 
 方式三：23.05 / 24.10（opkg）
@@ -222,10 +226,10 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.1.0-r3.
 # 在该源码树根目录执行：
 make package/luci-app-wgmanager/compile V=s
 # 产物：
-# bin/packages/<arch>/base/luci-app-wgmanager_1.1.0-r3_all.ipk
+# bin/packages/<arch>/base/luci-app-wgmanager_1.1.0-r4_all.ipk
 
-scp bin/packages/<arch>/base/luci-app-wgmanager_1.1.0-r3_all.ipk root@<设备IP>:/tmp/
-ssh root@<设备IP> 'opkg install /tmp/luci-app-wgmanager_1.1.0-r3_all.ipk'
+scp bin/packages/<arch>/base/luci-app-wgmanager_1.1.0-r4_all.ipk root@<设备IP>:/tmp/
+ssh root@<设备IP> 'opkg install /tmp/luci-app-wgmanager_1.1.0-r4_all.ipk'
 ```
 
 依赖 `luci-base`、`luci-lib-uqr`、`wireguard-tools`、`kmod-wireguard`、`ucode`、`ucode-mod-fs`、`ucode-mod-uci` 在 23.05/24.10 均存在；`opkg` 会自动拉取。不支持 21.02 及更早版本（默认 fw3，没有 `/etc/nftables.d` 与 fw4 的 zone 模型）。
@@ -288,11 +292,20 @@ ssh root@<设备IP> 'opkg install /tmp/luci-app-wgmanager_1.1.0-r3_all.ipk'
 - 修改 feed 内文件会在 `scripts/feeds update` 时被覆盖，自研代码放在 `package/` 下不受影响
 - ucode 后端改动后需 `/etc/init.d/rpcd reload` 才会生效
 - 纯函数在 `root/usr/share/wgmanager/wgmanager_lib.uc`（不依赖 uci / 文件系统 / 外部命令），单元测试在 `tests/test_lib.uc`
-- 后端分层：`wgmanager.uc`（RPC 业务 + 分发）、`wgmanager_check.uc`（自检/修复）、`wgmanager_fw.uc`（防火墙）、`wgmanager_store.uc`（uci 与元数据）、`wgmanager_lib.uc`（纯函数）；新增文件必须同步 `Makefile` 的 `INSTALL_DATA`，否则运行期 import 失败（表现为 ubus 无响应）
+- 后端分层：入口 `wgmanager.uc` 只做方法分发；业务在 `wgmanager_server.uc` / `wgmanager_client.uc` / `wgmanager_backup.uc` / `wgmanager_check.uc`；`wgmanager_rpc.uc` 是传输层（respond/fail/参数/版本）；`wgmanager_fw.uc`（防火墙）、`wgmanager_store.uc`（uci 与元数据）、`wgmanager_lib.uc`（纯函数）；新增文件必须同步 `Makefile` 的 `INSTALL_DATA`，否则运行期 import 失败（表现为 ubus 无响应）
 - 跑测试：`staging_dir/hostpkg/bin/ucode luci-app-wgmanager/tests/test_lib.uc`（host 侧，测试文件不随包安装）
 - 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
 
 ## 十、变更记录
+
+### 1.1.0-r4（后端继续拆分 server/client/backup 与传输层）
+
+- 入口 `wgmanager.uc` 从 1151 行降到 64 行，只剩 import 与方法分发，新增方法不必再翻业务代码
+- 新增 `wgmanager_rpc.uc`（42 行）：`respond` / `fail` / `read_args` / `pkg_version`；业务模块从这里取传输函数，不再反向依赖入口文件
+- 新增 `wgmanager_server.uc`（373 行，状态/设置/实例增删）、`wgmanager_client.uc`（447 行，客户端增删改、启停、导入导出、到期检查）、`wgmanager_backup.uc`（304 行，备份与恢复）
+- `peer_allowed`（组装 peer 的 `allowed_ips`）从客户端模块移到 `wgmanager_lib.uc`：client 与 backup 都用到，且本身是纯函数；补 3 项单测（109 → 112）
+- `Makefile` 安装清单新增四个文件；回归时发现 backup 调不到 client 内未导出的 `peer_allowed`（表现为 ubus 无响应），迁到 lib 后修复
+- 验证：112 项单测通过；设备上 17 个 RPC 全部回归（`wg0` 只读 + 临时实例 `wg8` 全写操作）：备份恢复到 `wg8` 得到 1 个客户端、导出的 `.conf` 地址正确、`update`/`toggle`/`import`/`del`/`save`/`enforce_expiry` 均正常；`wg0` 仍 4 客户端、自检 0 问题，`wg8` 删除后 firewall 残留为 0
 
 ### 1.1.0-r3（后端按职责拆分模块）
 

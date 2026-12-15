@@ -157,6 +157,12 @@ eq(h4.host4, '', 'hosts_of_allowed 空输入');
 eq(lib.remote_subnets_of([ '10.8.0.2/32', 'fd00:8::2/128', '192.168.20.0/24' ], '10.8.0.2', 'fd00:8::2'),
 	'192.168.20.0/24', 'remote_subnets_of 排除自身 v6 地址');
 
+// ---- peer_allowed（服务端 peer 的 allowed_ips）----
+eq(lib.peer_allowed('10.8.0.2', '', ''), [ '10.8.0.2/32' ], 'peer_allowed 仅 v4 地址');
+eq(lib.peer_allowed('', '', ''), [], 'peer_allowed 空输入');
+eq(lib.peer_allowed('10.8.0.2', 'fd00:8::2', '192.168.10.0/24,fd00:10::/64'),
+	[ '10.8.0.2/32', 'fd00:8::2/128', '192.168.10.0/24', 'fd00:10::/64' ], 'peer_allowed 双栈 + 对端网段');
+
 // ---- 实例网段与端口分配 ----
 eq(lib.next_free_subnet([]), '10.8.0.1/24', 'next_free_subnet 空环境取 10.8');
 eq(lib.next_free_subnet([], [ '10.8.0.1/24' ]), '10.9.0.1/24', 'next_free_subnet 避让额外网段（LAN）');
