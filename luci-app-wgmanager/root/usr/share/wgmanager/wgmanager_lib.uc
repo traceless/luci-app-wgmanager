@@ -430,6 +430,10 @@ export function next_client_ip(iface, peers) {
 		return '';
 	let prefix = m[1] + '.' + m[2] + '.' + m[3];
 	let used = {};
+	// 服务器自身地址也算占用，避免分给客户端
+	let self = ip_only(saddr);
+	if (length(self))
+		used[self] = true;
 	for (let p in peers) {
 		let ip = ip_only(first_item(p.sec.allowed_ips));
 		if (length(ip))
@@ -471,6 +475,25 @@ export function next_client_ip6(iface, peers) {
 	return '';
 }
 
+export function v6_same_prefix(a, b) {
+	let pa = v6_prefix4(a), pb = v6_prefix4(b);
+	return length(pa) && pa == pb;
+}
+
+export function v6_host_free(iface, peers, host) {
+	if (!length(host))
+		return false;
+	if (v6_host(iface_v6(iface)) == host)
+		return false;
+	for (let p in peers) {
+		for (let a in as_list(p.sec.allowed_ips)) {
+			if (index(a, ':') >= 0 && v6_host(a) == host)
+				return false;
+		}
+	}
+	return true;
+}
+
 export function ip_used(peers, ip) {
 	for (let p in peers) {
 		if (ip_only(first_item(p.sec.allowed_ips)) == ip)
@@ -479,7 +502,7 @@ export function ip_used(peers, ip) {
 	return false;
 }
 
-export function next_free_subnet(ifaces) {
+export function next_free_subnet(ifaces, extra) {
 	let used = {};
 	for (let iface in ifaces) {
 		for (let a in as_list(iface.sec.addresses)) {
@@ -487,6 +510,12 @@ export function next_free_subnet(ifaces) {
 			if (m)
 				used[int(m[1])] = true;
 		}
+	}
+	// 额外网段（本机 LAN 等）也要避让
+	for (let a in as_list(extra)) {
+		let m = match(trim('' + a), /^10\.([0-9]{1,3})\./);
+		if (m)
+			used[int(m[1])] = true;
 	}
 	for (let k = 8; k < 60; k++) {
 		if (used[k] == null)

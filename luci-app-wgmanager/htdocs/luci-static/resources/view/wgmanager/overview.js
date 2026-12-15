@@ -371,6 +371,31 @@ return view.extend({
 				allowedIn.value = val;
 			}
 			var tunnel4 = cfg.subnet || '10.8.0.0/24';
+			// 本机 LAN 网段由后端返回，取第一个 IPv4 网段并归一成网络地址
+			var lan4 = '';
+			(function() {
+				var list = cfg.lan_cidrs || [];
+				for (var i = 0; i < list.length; i++) {
+					var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}\/(\d{1,2})$/.exec(String(list[i] || ''));
+					if (!m)
+						continue;
+					var bits = +m[4];
+					if (bits < 8 || bits > 30)
+						continue;
+					var v = (+m[1]) * 16777216 + (+m[2]) * 65536 + (+m[3]) * 256;
+					var block = Math.pow(2, 32 - bits);
+					var net = Math.floor(v / block) * block;
+					lan4 = Math.floor(net / 16777216) + '.' + (Math.floor(net / 65536) % 256) + '.' +
+						(Math.floor(net / 256) % 256) + '.0/' + bits;
+					break;
+				}
+			})();
+			var presetBtns = [
+				E('button', { 'class': 'btn cbi-button', 'style': 'margin-right:6px', 'click': function() { preset('0.0.0.0/0'); } }, [ T('全局代理', 'All traffic') ]),
+				E('button', { 'class': 'btn cbi-button', 'style': 'margin-right:6px', 'click': function() { preset(tunnel4); } }, [ T('仅隧道网段', 'Tunnel only') ])
+			];
+			if (lan4)
+				presetBtns.push(E('button', { 'class': 'btn cbi-button', 'click': function() { preset(lan4 + ',' + tunnel4); } }, [ T('内网+隧道', 'LAN + tunnel') ]));
 			ui.showModal(isNew
 				? T('添加客户端', 'Add client')
 				: T('编辑客户端 - ', 'Edit client - ') + (p.name || ''), [
@@ -382,11 +407,7 @@ return view.extend({
 					E('label', { 'class': 'cbi-value-title' }, [ T('客户端 AllowedIPs', 'Client AllowedIPs') ]),
 					E('div', { 'class': 'cbi-value-field' }, [
 						allowedIn,
-						E('div', { 'style': 'margin-top:6px' }, [
-							E('button', { 'class': 'btn cbi-button', 'style': 'margin-right:6px', 'click': function() { preset('0.0.0.0/0'); } }, [ T('全局代理', 'All traffic') ]),
-							E('button', { 'class': 'btn cbi-button', 'style': 'margin-right:6px', 'click': function() { preset(tunnel4); } }, [ T('仅隧道网段', 'Tunnel only') ]),
-							E('button', { 'class': 'btn cbi-button', 'click': function() { preset('192.168.5.0/24,' + tunnel4); } }, [ T('内网+隧道', 'LAN + tunnel') ])
-						]),
+						E('div', { 'style': 'margin-top:6px' }, presetBtns),
 						E('div', { 'class': 'cbi-value-description' }, [ T('多个网段用逗号分隔；全局代理为 0.0.0.0/0（暂只处理 IPv4 分流）', 'Separate subnets with commas; all traffic is 0.0.0.0/0 (only IPv4 split is handled for now)') ])
 					])
 				]),
@@ -847,11 +868,17 @@ return view.extend({
 			pubNode.title = serverPub;
 		}
 
+		// 轮询失败时只在第一次弹通知，避免每分钟刷屏；成功后复位
+		var refreshFailed = false;
 		self.refresh = function() {
 			return callStatus(currentIface).then(function(s) {
+				refreshFailed = false;
 				renderStatus(s);
 				renderPeers(s && s.peers || []);
 			}).catch(function(e) {
+				if (refreshFailed)
+					return;
+				refreshFailed = true;
 				notify(T('获取状态失败: ', 'Failed to get status: ') + e, 'danger');
 			});
 		};

@@ -95,9 +95,17 @@ let peers = [
 ];
 eq(lib.next_client_ip(iface, peers), '10.8.0.4', 'next_client_ip 跳过已用地址');
 eq(lib.next_client_ip(iface, []), '10.8.0.2', 'next_client_ip 空列表取 .2');
+eq(lib.next_client_ip({ sec: { addresses: [ '10.8.0.2/24' ] } }, []), '10.8.0.3', 'next_client_ip 跳过服务器自身地址');
 eq(lib.next_client_ip({ sec: { addresses: [] } }, []), '', 'next_client_ip 无隧道地址返回空');
 eq(lib.next_client_ip6(iface, peers), 'fd00:8::4', 'next_client_ip6 跳过已用地址');
 eq(lib.next_client_ip6({ sec: { addresses: [ '10.8.0.1/24' ] } }, []), '', 'next_client_ip6 无 v6 地址返回空');
+ok(lib.v6_same_prefix('fd00:8::5', 'fd00:8::1/64'), 'v6_same_prefix 同前缀');
+ok(!lib.v6_same_prefix('fd00:9::5', 'fd00:8::1/64'), 'v6_same_prefix 不同前缀');
+ok(!lib.v6_same_prefix('bad', 'fd00:8::1/64'), 'v6_same_prefix 非法输入');
+ok(!lib.v6_host_free(iface, peers, '2'), 'v6_host_free 已被客户端占用');
+ok(!lib.v6_host_free(iface, peers, '1'), 'v6_host_free 服务器自身地址占用');
+ok(lib.v6_host_free(iface, peers, '9'), 'v6_host_free 空闲地址');
+ok(!lib.v6_host_free(iface, peers, ''), 'v6_host_free 空地址返回 false');
 eq(lib.iface_v4(iface), '10.8.0.1/24', 'iface_v4 取 v4 地址');
 eq(lib.iface_v6(iface), 'fd00:8::1/64', 'iface_v6 取 v6 地址');
 ok(lib.ip_used(peers, '10.8.0.2'), 'ip_used 命中');
@@ -151,10 +159,14 @@ eq(lib.remote_subnets_of([ '10.8.0.2/32', 'fd00:8::2/128', '192.168.20.0/24' ], 
 
 // ---- 实例网段与端口分配 ----
 eq(lib.next_free_subnet([]), '10.8.0.1/24', 'next_free_subnet 空环境取 10.8');
+eq(lib.next_free_subnet([], [ '10.8.0.1/24' ]), '10.9.0.1/24', 'next_free_subnet 避让额外网段（LAN）');
 eq(lib.next_free_subnet([
 	{ sec: { addresses: [ '10.8.0.1/24' ] } },
 	{ sec: { addresses: [ '10.9.0.1/24' ] } }
 ]), '10.10.0.1/24', 'next_free_subnet 跳过已用网段');
+eq(lib.next_free_subnet([
+	{ sec: { addresses: [ '10.9.0.1/24' ] } }
+], [ '10.8.0.1/24', 'fd00:8::1/64' ]), '10.10.0.1/24', 'next_free_subnet 同时避让实例与额外网段');
 eq(lib.next_free_port([]), '51820', 'next_free_port 空环境取 51820');
 eq(lib.next_free_port([
 	{ sec: { listen_port: '51820' } },

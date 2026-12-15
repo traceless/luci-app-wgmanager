@@ -2,9 +2,9 @@
 
 类似 wg-easy 的 WireGuard 服务端管理插件，原生 LuCI 实现，零额外常驻进程。
 
-- 版本：1.0.0-r30
+- 版本：1.1.0-r1
 - 源码目录：`luci-app-wgmanager/`
-- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.0.0-r30.apk`（约 20KB）
+- 编译产物：`bin/packages/<arch>/base/luci-app-wgmanager-1.1.0-r1.apk`（约 20KB）；23.05/24.10 源码树内编译得到 `luci-app-wgmanager_1.1.0-r1_all.ipk`
 - 菜单入口：网络 → WireGuard Manager
 - 界面语言：简体中文 / English（跟随 LuCI 系统语言，不做繁体）
 - 许可证：Apache-2.0
@@ -50,11 +50,11 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 功能 | 说明 |
 |---|---|
 | 多实例管理 | 支持 `wg0`/`wg1`… 多个 WireGuard 实例，页面顶部下拉切换管理对象 |
-| 新建实例 | 输入实例名即可创建，自动分配未占用的 `10.x.0.1/24` 网段与递增端口 |
+| 新建实例 | 输入实例名即可创建，自动分配未占用的 `10.x.0.1/24` 网段（避让已有实例与 LAN）与递增端口，同时建好防火墙区域、放行规则与转发 |
 | 删除实例 | 二次确认后一次性清理接口、全部客户端（含私钥）、防火墙段与 NAT 规则 |
 | 启用/停用 | 对应接口 `disabled` |
 | 监听端口 | UDP，默认 51820 |
-| 隧道地址 | CIDR 格式，默认 `10.8.0.1/24`，校验网段合法性 |
+| 隧道地址 | CIDR 格式，默认 `10.8.0.1/24`；目前仅支持 `/24`（客户端地址池按 /24 计算），已有客户端时不允许修改网段 |
 | IPv6 隧道地址 | 可选，`/64` 前缀（如 `fd00:8::1/64`）；填写后客户端同时分配 `fd00:8::x/128` |
 | 客户端 DNS | 下发到客户端配置，可留空 |
 | 公网地址 | 客户端 Endpoint 使用，可填 IPv4、IPv6 或 DDNS 域名；IPv6 自动加方括号；留空取 WAN 的 IPv4，没有则取 WAN 的 IPv6 |
@@ -79,7 +79,7 @@ echo 'src-git wgwebui https://github.com/traceless/wg-webui.git' >> feeds.conf.d
 | 配置导出 | 弹窗显示完整 `.conf` 文本，提供「复制配置」与「下载 .conf」 |
 | 数据源 | 隧道地址与名称以 `network` 中的 peer 为准（`allowed_ips` / `description`），元数据仅作兜底；手工在 LuCI 修改后按实际值显示 |
 | 列表分页与过滤 | 默认每页 10 条（可选 10/20/50/100），按名称、隧道地址、分流与对端网段即时过滤；顺序为客户端创建顺序 |
-| 配置导入 | 粘贴客户端 `.conf`，自动解析私钥/地址/DNS/AllowedIPs 并创建 peer |
+| 配置导入 | 粘贴客户端 `.conf`，自动解析私钥/地址/DNS/AllowedIPs 并创建 peer；配置里的隧道地址（IPv4 需在网段内且未占用、IPv6 需前缀一致且未占用）优先沿用，否则重新分配 |
 | 客户端编辑 | 修改名称、客户端 `AllowedIPs`（全局 / 仅隧道 / 内网+隧道 / 自定义）、单独 DNS |
 | 客户端侧子网（site-to-site） | 为单个客户端声明对端路由器后面的网段（逗号分隔，v4/v6 均可），写入 peer 的 `allowed_ips` 并自动建路由，本机 LAN 可直接访问；对端路由器需自行开启转发 |
 | 到期时间 | 按日期设置，到期后自动禁用（cron 每 5 分钟检查一次） |
@@ -167,7 +167,7 @@ config client 'c_xxxxxxxx'
 | `status` | `iface` | 服务器运行状态 + 客户端列表（握手、流量、对端网段） |
 | `get_config` | `iface` | 读取服务器设置 |
 | `save_server` | `data`（含 `iface`） | 保存服务器设置并应用 |
-| `add_client` | `iface`、`name`、`remote_subnets`（可选） | 新建客户端，返回配置文本 |
+| `add_client` | `iface`、`name`、`allowed_ips`、`dns`、`expires`、`remote_subnets`（后四项可选） | 新建客户端，返回配置文本 |
 | `del_client` | `iface`、`pubkey` | 删除客户端 |
 | `toggle_client` | `iface`、`pubkey`、`disabled` | 启用/禁用客户端 |
 | `update_client` | `iface`、`pubkey`、`name`、`allowed_ips`、`dns`、`expires`、`remote_subnets` | 编辑客户端名称/分流/DNS/到期时间/客户端侧子网 |
@@ -195,12 +195,29 @@ ubus -v list luci.wgmanager
 
 方式一：整包刷机（已加入 `.config`，随固件一起安装）
 
-方式二：单独安装 apk
+方式二：单独安装（25.12 / apk）
 
 ```sh
-scp luci-app-wgmanager-1.0.0-r30.apk root@<设备IP>:/tmp/
-ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r30.apk'
+scp luci-app-wgmanager-1.1.0-r1.apk root@<设备IP>:/tmp/
+ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.1.0-r1.apk'
 ```
+
+方式三：23.05 / 24.10（opkg）
+
+这两个版本使用 opkg，产物是 `.ipk`，且必须在对应版本的源码树内编译（不能把 25.12 的 `.apk` 装到 24.10）：
+
+```sh
+# 把 luci-app-wgmanager/ 放进 23.05/24.10 源码树的 package/ 或 feeds/luci/applications/
+# 在该源码树根目录执行：
+make package/luci-app-wgmanager/compile V=s
+# 产物：
+# bin/packages/<arch>/base/luci-app-wgmanager_1.1.0-r1_all.ipk
+
+scp bin/packages/<arch>/base/luci-app-wgmanager_1.1.0-r1_all.ipk root@<设备IP>:/tmp/
+ssh root@<设备IP> 'opkg install /tmp/luci-app-wgmanager_1.1.0-r1_all.ipk'
+```
+
+依赖 `luci-base`、`luci-lib-uqr`、`wireguard-tools`、`kmod-wireguard`、`ucode`、`ucode-mod-fs`、`ucode-mod-uci` 在 23.05/24.10 均存在；`opkg` 会自动拉取。不支持 21.02 及更早版本（默认 fw3，没有 `/etc/nftables.d` 与 fw4 的 zone 模型）。
 
 使用流程：
 
@@ -216,7 +233,9 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r30
 
 - 分流目前是“客户端级”的：每个客户端可单独设置 `AllowedIPs` 与 `DNS`，但不支持按域名/应用分流
 - 分流目前只处理 IPv4：客户端 `AllowedIPs` 支持 v6 写法但不做预设，隧道内 IPv6 仅用于直连访问隧道内地址
-- 已存在的客户端不会自动补发 IPv6 地址（地址在新增/导入时分配），需要时删除重建或重新导入
+- IPv4 隧道地址目前只支持 `/24`（客户端地址池、`allowed_ips` 的 `/32` 判定都按 /24 语义实现），IPv6 只支持 `/64`
+- 已有客户端时不能修改隧道网段：已分配的地址、对端路由与 NAT 规则都会失配，需要先删除全部客户端或新建实例
+- 已存在的客户端不会自动补发 IPv6 地址（地址在新增/导入时分配），需要时删除重建或重新导入；为已有客户端启用 IPv6 也属于修改隧道网段，会被拒绝
 - site-to-site 只负责服务端这一侧：客户端侧路由器需自行开启转发并在其 WireGuard 接口放行对应网段；同一实例内不同客户端声明的对端网段不能重叠，也不能与本机隧道网段或 LAN 网段重叠（保存时已做校验）
 - 手动修改 `/etc/config` 或 LuCI 其他页面不会被实时同步：自检在页面加载、保存、切换实例时执行，改动后点「配置自检」或保存一次即可发现差异
 - 孤儿元数据（peer 已删除但私钥记录残留）只提示、不自动删除，需人工确认后清理
@@ -224,6 +243,7 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r30
 - 无流量曲线，仅显示累计收发字节
 - 公网地址需手动填写；DDNS 场景需自己保持域名解析更新
 - 界面为简/英双语，按 LuCI 系统语言切换；系统语言为繁体时显示简体
+- 最低支持 23.05（fw4 + `/etc/nftables.d`）；25.12 使用 apk，23.05/24.10 使用 opkg，需在对应版本源码树内编译
 - 英文界面下，后端（`wgmanager.uc`）返回的错误提示仍是中文；菜单项名称固定为 `WireGuard Manager`，不随语言变化
 
 ## 八、后续开发计划
@@ -254,13 +274,39 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r30
 ## 九、开发注意事项
 
 - apk 包管理器要求版本号不带连字符，`PKG_VERSION` 只用数字和点
-- 修改 feed 内文件会在 `scripts/feeds update` 时被覆盖；本仓库作为 feed 引入后，`feeds/wgwebui/` 下的内容同样会被覆盖，改动应回到本仓库提交
+- 修改 feed 内文件会在 `scripts/feeds update` 时被覆盖，自研代码放在 `package/` 下不受影响
 - ucode 后端改动后需 `/etc/init.d/rpcd reload` 才会生效
-- 纯函数在 `luci-app-wgmanager/root/usr/share/wgmanager/wgmanager_lib.uc`（不依赖 uci / 文件系统 / 外部命令），单元测试在 `tests/test_lib.uc`
-- 跑测试：`staging_dir/hostpkg/bin/ucode package/luci-app-wgmanager/tests/test_lib.uc`（host 侧，测试文件不随包安装）
+- 纯函数在 `root/usr/share/wgmanager/wgmanager_lib.uc`（不依赖 uci / 文件系统 / 外部命令），单元测试在 `tests/test_lib.uc`
+- 跑测试：`staging_dir/hostpkg/bin/ucode luci-app-wgmanager/tests/test_lib.uc`（host 侧，测试文件不随包安装）
 - 前端改动后需清 LuCI 缓存（删除 `/tmp/luci-indexcache.*`）或强刷浏览器
 
 ## 十、变更记录
+
+### 1.1.0-r1（缺陷排查修复：P1 五项 + P2 六项）
+
+P1（功能错误）：
+
+- 导入客户端沿用配置里的地址：IPv4 在隧道网段内且未被占用时保留；IPv6 增加前缀校验（与服务器隧道 /64 前缀一致）与占用校验，一致且空闲时沿用，此前总是重新分配，导致导入后配置里的地址与 peer `allowed_ips` 不一致
+- 「内网+隧道」预设不再硬编码 `192.168.5.0/24`：`get_config` 新增 `lan_cidrs`，前端取本机 LAN 的第一个 IPv4 网段并归一成网络地址（`192.168.5.5/24` → `192.168.5.0/24`），没有 LAN 时不显示该按钮
+- 保存服务器时若隧道网段变化且已有客户端，直接拒绝并提示（IPv4 比网络地址、IPv6 比 /64 前缀）；此前会静默改写，造成已分配地址、对端路由与 NAT 规则失配
+- `next_client_ip` 把服务器自身隧道地址计入已用，避免把服务器地址分给客户端
+- `next_free_subnet` 支持额外网段参数，新建实例时避让本机 LAN 网段，不再生成与 LAN 冲突的 `10.x`
+
+P2（健壮性与防护）：
+
+- 恢复备份做完整校验：客户端公钥重复、地址重复、地址不在隧道网段内、地址与服务器地址冲突、IPv6 前缀与隧道网段不一致时整份拒绝并提示具体客户端；此前会静默改写或写出越界地址
+- 服务器 IPv4 隧道前缀限制为 `/24`（保存与恢复都校验），与地址池、`ip_in_subnet` 的 /24 语义对齐
+- `create_instance` 同时创建防火墙区域、UDP 放行规则与三个转发段，并写入 `allow_router`/`isolate_clients` 默认值；此前新建实例后要再点一次保存才有防火墙规则
+- 前端状态轮询失败只在第一次弹通知，成功一次后复位，避免设备异常时每 15 秒刷一条
+- 后端拼接 shell 命令前做校验：接口名走白名单（`valid_iface_name`）再参与 `ifup`/`wg show`/nft 链名，公钥/私钥走 Base64 格式校验，`subnet_of` 先用 `valid_cidr4/6` 校验再交给 `ipcalc.sh`；`iface_section`/`wireguard_ifaces` 也过滤非法段名
+- 已过期客户端禁止手动启用，需先延长有效期；此前可以绕过到期禁用
+
+单测从 99 项增至 109 项（新增服务器地址占用、额外网段避让、IPv6 前缀与占用判定）。
+
+### 1.0.0-r31（rpcd 签名补全与 23.05/24.10 安装文档）
+
+- 补全 `/usr/libexec/rpcd/luci.wgmanager` 的 `list` 签名：`add_client` 增加 `allowed_ips`/`dns`/`expires`/`remote_subnets`，`update_client` 增加 `remote_subnets`，与实现保持一致，避免旧版 rpcd 丢弃未声明参数
+- README 增加 23.05/24.10 的 opkg 构建与安装步骤、产物命名与最低版本说明
 
 ### 1.0.0-r30（客户端区域布局精简）
 
@@ -529,4 +575,16 @@ ssh root@<设备IP> 'apk add --allow-untrusted /tmp/luci-app-wgmanager-1.0.0-r30
 - 跨实例重叠：新建禁用状态的 `wg1` 并设成 `10.8.0.1/24` → `wg0` 报 `iface_subnet_overlap`；删除 `wg1` 后归零，无 uci/nft 残留
 - 公钥缓存：首次 `status` 后元数据出现 `pub_fp` / `pub_key`，后续轮询直接复用
 - 空修复：配置一致时 `repair_config` 返回 `fixed: []`
+
+### 缺陷修复实测（1.1.0，同设备，4 个已有客户端）
+
+- `/16` 保存：`save_server` 返回「IPv4 隧道地址目前仅支持 /24 前缀」
+- 改网段：`10.9.0.1/24` 与 `fd00:9::1/64` 均返回「已有客户端时不能修改 IPv4/IPv6 隧道网段」，`uci export network` 与 `wgmanager` 的 md5 前后一致
+- `get_config.lan_cidrs` 返回 `["192.168.5.5/24"]`，前端据此生成 `192.168.5.0/24` 预设
+- 导入客户端（`Address = 10.8.0.200/32, fd00:8::200/128`）：返回的 `.conf` 仍为同一对地址，未重新分配；重复导入同一私钥被拒（「该客户端已存在」），删除后自检归零
+- 过期客户端：`add_client` 带过去时间戳创建为禁用，`toggle_client` 启用被拒（「客户端已到期，请先延长有效期再启用」）
+- 备份校验（基于真实备份改坏后恢复，5 种都整份拒绝且配置未变）：地址重复、公钥重复、IPv6 前缀不一致、服务器前缀非 /24、地址越出隧道网段
+- 新建实例 `wg9`：一次调用即生成 `wgmanager_rule_wg9`（udp 51821）、`wgmanager_zone_wg9`（input `REJECT`、masq `0`）与三段转发，元数据 `allow_router`/`isolate_clients` 默认 `0`；自检 0 问题；删除后 firewall 中 `wg9` 残留为 0
+- 全部测试后 `peers` 仍为 4，`check_config` 0 问题
+- 单测：`tests/test_lib.uc` 109 项全部通过
 

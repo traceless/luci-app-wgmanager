@@ -10,7 +10,8 @@ import { as_list, first_item, ip_only, client_expires, valid_cidr4, valid_cidr6,
 	iface_v4, iface_v6, valid_iface_name, sanitize_name, valid_allowed_list,
 	ip_in_subnet, conf_field, next_client_ip, next_client_ip6, ip_used,
 	next_free_subnet, next_free_port, parse_cidr_list, valid_subnet_list,
-	subnets_conflict, list_overlap, remote_subnets_of, hosts_of_allowed } from './wgmanager_lib.uc';
+	subnets_conflict, list_overlap, remote_subnets_of, hosts_of_allowed,
+	v6_same_prefix, v6_host_free } from './wgmanager_lib.uc';
 
 const WG_IFACE = 'wg0';
 const NET = 'network';
@@ -91,6 +92,8 @@ function iface_section(c, want) {
 	for (let name, s in all) {
 		if (type(s) != 'object' || s['.type'] != 'interface')
 			continue;
+		if (!valid_iface_name(name))
+			continue;
 		if (length(want)) {
 			if (name == want && s.proto == 'wireguard')
 				return { name: name, sec: s };
@@ -108,7 +111,7 @@ function wireguard_ifaces(c) {
 	let all = load_all(c, NET);
 	let res = [];
 	for (let name, s in all) {
-		if (type(s) == 'object' && s['.type'] == 'interface' && s.proto == 'wireguard')
+		if (type(s) == 'object' && s['.type'] == 'interface' && s.proto == 'wireguard' && valid_iface_name(name))
 			push(res, { name: name, sec: s });
 	}
 	return res;
@@ -166,9 +169,9 @@ function genkey() {
 }
 
 function pubkey(priv) {
-	if (type(priv) != 'string' || !length(priv))
+	if (type(priv) != 'string' || !match(trim(priv), /^[A-Za-z0-9+\/]{43}=$/))
 		return '';
-	return trim(run("printf '%s' '" + priv + "' | wg pubkey"));
+	return trim(run("printf '%s' '" + trim(priv) + "' | wg pubkey"));
 }
 
 // 服务端公钥缓存：私钥不变就不必每次 status 都 fork wg pubkey
@@ -335,6 +338,8 @@ function subnet_error(c, iface, raw, exclude_pub, extra, skip_peers) {
 }
 
 function subnet_of(cidr) {
+	if (!valid_cidr4(cidr) && !valid_cidr6(cidr))
+		return '';
 	let out = run('ipcalc.sh ' + cidr);
 	let m = match(out, /NETWORK=([0-9.]+)/);
 	let p = match(cidr, /\/([0-9]{1,2})$/);
@@ -345,6 +350,8 @@ function subnet_of(cidr) {
 
 // 按实例生成 nftables 片段：NAT（隧道网段出非 wg 接口）与客户端隔离
 function snat_sync(ifname, subnet, subnet6, enable, isolate) {
+	if (!valid_iface_name(ifname))
+		return;
 	const path = '/etc/nftables.d/90-wgmanager-' + ifname + '.nft';
 	if (ifname == WG_IFACE) {
 		try {
@@ -524,6 +531,7 @@ function rpc_get_config(args) {
 		allow_router: ms.allow_router == '1',
 		isolate_clients: ms.isolate_clients == '1',
 		mtu: mtu,
+		lan_cidrs: iface_cidrs('lan'),
 		enabled: iface != null && iface.sec.disabled != '1'
 	};
 }
@@ -601,6 +609,9 @@ function rpc_save_server(args) {
 	let addr = d.address != null ? trim('' + d.address) : DEFAULT_ADDR;
 	if (!valid_cidr4(addr))
 		fail('隧道地址需为 CIDR 格式，例如 10.8.0.1/24');
+	let p4 = split(addr, '/');
+	if (int(p4[1]) != 24)
+		fail('IPv4 隧道地址目前仅支持 /24 前缀');
 
 	let addr6 = d.address6 != null ? trim('' + d.address6) : '';
 	if (length(addr6)) {
@@ -645,6 +656,18 @@ function rpc_save_server(args) {
 		if (!length(k))
 			fail('生成密钥失败（wireguard-tools 不可用）');
 		c.set(NET, name, 'private_key', k);
+	}
+
+	// 已有客户端时不允许改隧道网段：已分配的地址、对端路由与 NAT 规则都会失配
+	if (iface != null && length(peers_of(c, name))) {
+		let old4 = subnet_of(iface_v4(iface));
+		let new4 = subnet_of(addr);
+		if (length(old4) && old4 != new4)
+			fail('已有客户端时不能修改 IPv4 隧道网段，请先删除全部客户端或新建实例');
+		let old6 = subnet6_of(iface_v6(iface));
+		let new6 = subnet6_of(addr6);
+		if (old6 != new6)
+			fail('已有客户端时不能修改 IPv6 隧道网段，请先删除全部客户端或新建实例');
 	}
 
 	c.set(NET, name, 'listen_port', port);
@@ -803,6 +826,12 @@ function rpc_toggle_client(args) {
 	let p = peer_of(c, iface.name, pub);
 	if (p == null)
 		fail('客户端不存在');
+	if (!disabled) {
+		let s = secret_of(c, iface.name, pub);
+		let exp = s != null ? client_expires(s.sec) : 0;
+		if (exp > 0 && exp <= now_ts())
+			fail('客户端已到期，请先延长有效期再启用');
+	}
 	c.set(NET, p.name, 'disabled', disabled ? '1' : '');
 	c.commit(NET);
 	run('ifup ' + iface.name);
@@ -942,12 +971,14 @@ function rpc_import_client(args) {
 		fail('PresharedKey 无效');
 
 	let addr_parts = split(conf_field(text, 'Address'), ',');
-	let want = '', want6 = '';
+	let want = '', want6 = '', want6_full = '';
 	for (let a in addr_parts) {
 		a = trim(a);
 		if (index(a, ':') >= 0) {
-			if (!length(want6))
+			if (!length(want6)) {
 				want6 = v6_host(a);
+				want6_full = a;
+			}
 		}
 		else if (!length(want)) {
 			want = ip_only(a);
@@ -968,19 +999,27 @@ function rpc_import_client(args) {
 		fail('该客户端已存在');
 
 	let server_addr = iface_v4(iface);
+	let peers = peers_of(c, iface.name);
 	let ip = '';
-	if (length(want) && ip_in_subnet(want, server_addr) && !ip_used(peers_of(c, iface.name), want))
+	if (length(want) && ip_in_subnet(want, server_addr) && !ip_used(peers, want))
 		ip = want;
 	else
-		ip = next_client_ip(iface, peers_of(c, iface.name));
+		ip = next_client_ip(iface, peers);
 	if (!length(ip))
 		fail('无法分配隧道地址');
 
 	let ip6 = '';
-	if (length(iface_v6(iface))) {
-		ip6 = next_client_ip6(iface, peers_of(c, iface.name));
-		if (!length(ip6))
-			fail('IPv6 地址池已用尽');
+	let saddr6 = iface_v6(iface);
+	if (length(saddr6)) {
+		// 配置里的 IPv6 地址前缀一致且未被占用时沿用，否则重新分配
+		if (length(want6) && length(want6_full) && v6_same_prefix(want6_full, saddr6) &&
+			v6_host_free(iface, peers, want6))
+			ip6 = v6_client_addr(saddr6, want6);
+		else {
+			ip6 = next_client_ip6(iface, peers);
+			if (!length(ip6))
+				fail('IPv6 地址池已用尽');
+		}
 	}
 
 	let name = sanitize_name(args.name);
@@ -1130,6 +1169,9 @@ function rpc_import_backup(args) {
 	let addr = sv.address != null ? trim('' + sv.address) : DEFAULT_ADDR;
 	if (!valid_cidr4(addr))
 		fail('备份中的隧道地址无效');
+	let p4b = split(addr, '/');
+	if (int(p4b[1]) != 24)
+		fail('备份中的 IPv4 隧道地址仅支持 /24 前缀');
 	let addr6b = sv.address6 != null ? trim('' + sv.address6) : '';
 	if (length(addr6b)) {
 		if (!valid_cidr6(addr6b))
@@ -1189,6 +1231,9 @@ function rpc_import_backup(args) {
 	let count = 0;
 	let now = now_ts();
 	let used = [];
+	let seen_pub = {}, seen_addr = {}, seen_addr6 = {};
+	let server4 = ip_only(addr);
+	let server6 = v6_host(addr6b);
 	let iface_ref = { name: name, sec: { addresses: length(addr6b) ? [ addr, addr6b ] : [ addr ] } };
 	for (let cl in clients) {
 		if (type(cl) != 'object')
@@ -1224,6 +1269,34 @@ function rpc_import_backup(args) {
 			cexp = int(cl.expires);
 		let cdis = cl.disabled == true || cl.disabled == '1' || cl.disabled == 1;
 		let cremote = cl.remote_subnets != null ? trim('' + cl.remote_subnets) : '';
+
+		// 备份内容同样要做校验：地址越界/重复、公钥重复都说明备份已损坏
+		if (seen_pub[cpk] != null)
+			fail('客户端 ' + cname + '：公钥与其他客户端重复');
+		seen_pub[cpk] = true;
+		if (!ip_in_subnet(cip, addr))
+			fail('客户端 ' + cname + '：地址 ' + cip + ' 不在隧道网段 ' + addr + ' 内');
+		if (length(server4) && cip == server4)
+			fail('客户端 ' + cname + '：地址 ' + cip + ' 与服务器地址冲突');
+		if (seen_addr[cip] != null)
+			fail('客户端 ' + cname + '：地址 ' + cip + ' 与其他客户端重复');
+		seen_addr[cip] = true;
+		if (length(cip6)) {
+			if (!length(addr6b))
+				cip6 = '';
+			else if (!v6_same_prefix(cip6, addr6b))
+				fail('客户端 ' + cname + '：IPv6 地址前缀与隧道网段 ' + addr6b + ' 不一致');
+			else {
+				let h6 = v6_host(cip6);
+				if (length(server6) && h6 == server6)
+					fail('客户端 ' + cname + '：IPv6 地址与服务器地址冲突');
+				if (seen_addr6[h6] != null)
+					fail('客户端 ' + cname + '：IPv6 地址与其他客户端重复');
+				seen_addr6[h6] = true;
+				cip6 = v6_client_addr(addr6b, h6);
+			}
+		}
+
 		let cerr = subnet_error(c, iface_ref, cremote, '', used, true);
 		if (length(cerr))
 			fail('客户端 ' + cname + '：' + cerr);
@@ -1304,7 +1377,8 @@ function rpc_create_instance(args) {
 	if (c.get(NET, name) != null)
 		fail('接口 ' + name + ' 已存在');
 
-	let addr = next_free_subnet(wireguard_ifaces(c));
+	// 分配网段时避让已有实例与 LAN 网段，避免路由/NAT 互相覆盖
+	let addr = next_free_subnet(wireguard_ifaces(c), iface_cidrs('lan'));
 	if (!length(addr))
 		fail('可用隧道网段已用尽');
 	let port = next_free_port(wireguard_ifaces(c));
@@ -1327,10 +1401,17 @@ function rpc_create_instance(args) {
 	c.set(META, msid, 'dns', '');
 	c.set(META, msid, 'endpoint', '');
 	c.set(META, msid, 'nat', '0');
+	c.set(META, msid, 'allow_router', '0');
+	c.set(META, msid, 'isolate_clients', '0');
+
+	// 新建实例即建好防火墙区域与放行规则，不等用户点保存
+	apply_firewall(c, name, true, port, false);
 
 	c.commit(NET);
 	c.commit(META);
+	c.commit(FW);
 	run('ifup ' + name);
+	run('fw4 reload');
 
 	respond({ ok: true, interface: name, address: addr, listen_port: port });
 }
