@@ -150,7 +150,7 @@ return view.extend({
 		var inAddr6 = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.address6 || '', placeholder: T('留空则不启用，例如 fd00:8::1/64', 'Leave empty to disable, e.g. fd00:8::1/64') });
 		var inDns = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.dns || '' });
 		var inEndpoint = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.endpoint || '', placeholder: T('公网 IPv4 / IPv6 或 DDNS 域名', 'Public IPv4 / IPv6 or DDNS host') });
-		var inMtu = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.mtu || '', placeholder: T('默认 1420，留空即默认', 'Default 1420; empty uses the default') });
+		var inMtu = E('input', { 'class': 'cbi-input-text', type: 'text', value: cfg.mtu || '', placeholder: T('默认 1420', 'Default 1420') });
 		var inNat = E('input', { type: 'checkbox' });
 		inNat.checked = !!cfg.nat;
 		var inRouter = E('input', { type: 'checkbox' });
