@@ -5,7 +5,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-wgmanager
 PKG_VERSION:=1.1.0
-PKG_RELEASE:=6
+PKG_RELEASE:=7
 
 PKG_LICENSE:=Apache-2.0
 PKGARCH:=all
@@ -61,9 +61,6 @@ define Package/luci-app-wgmanager/postinst
 #!/bin/sh
 [ -n "$$IPKG_INSTROOT" ] && exit 0
 rm -f /tmp/luci-indexcache.*
-# 旧版本使用系统 cron，升级时清掉遗留条目
-sed -i '/wgmanager\/expire.sh/d' /etc/crontabs/root 2>/dev/null || true
-/etc/init.d/cron reload >/dev/null 2>&1 || true
 /etc/init.d/wgmanager enable >/dev/null 2>&1 || true
 /etc/init.d/wgmanager restart >/dev/null 2>&1 || true
 /etc/init.d/rpcd reload >/dev/null 2>&1 || true
