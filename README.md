@@ -98,7 +98,7 @@ echo 'src-git wgmanager https://github.com/traceless/luci-app-wgmanager.git' >> 
 | 配置导入 | 粘贴客户端 `.conf`，自动解析私钥/地址/DNS/AllowedIPs 并创建 peer；配置里的隧道地址（IPv4 需在网段内且未占用、IPv6 需前缀一致且未占用）优先沿用，否则重新分配 |
 | 客户端编辑 | 修改名称、客户端 `AllowedIPs`（全局 / 仅隧道 / 内网+隧道 / 自定义）、单独 DNS |
 | 客户端侧子网（site-to-site） | 为单个客户端声明对端路由器后面的网段（逗号分隔，v4/v6 均可），写入 peer 的 `allowed_ips` 并自动建路由，本机 LAN 可直接访问；对端路由器需自行开启转发 |
-| 到期时间 | 按日期设置，到期后自动禁用（cron 每 5 分钟检查一次） |
+| 到期时间 | 按日期设置，到期后自动禁用（内置定时器每 60 秒检查一次，由 procd 守护） |
 
 ### 状态
 
@@ -192,7 +192,7 @@ config client 'c_xxxxxxxx'
 | `export_client` | `iface`、`pubkey` | 返回客户端 `.conf` 文本 |
 | `export_backup` | `iface` | 导出该实例服务器与全部客户端配置（含私钥） |
 | `import_backup` | `iface`、`data` | 从 JSON 备份恢复到该实例，覆盖该实例现有客户端 |
-| `enforce_expiry` | `iface`（可省略） | 禁用已到期客户端，省略则遍历全部实例，供 cron 调用 |
+| `enforce_expiry` | `iface`（可省略） | 禁用已到期客户端，省略则遍历全部实例，供内置定时器或手动调用 |
 | `check_config` | `iface` | 只读自检，返回 `issues[]`（`level`/`code`/`scope`/`client`/`detail`/`fix`） |
 | `repair_config` | `iface` | 幂等修复托管项与元数据差异，返回 `fixed[]` 与复查后的 `issues[]` |
 
