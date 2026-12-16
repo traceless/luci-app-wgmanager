@@ -365,7 +365,7 @@ return view.extend({
 			var remoteIn = E('input', {
 				'class': 'cbi-input-text',
 				'value': p ? (p.remote_subnets || '') : '',
-				'placeholder': T('留空表示不启用，例如 192.168.10.0/24', 'Leave empty to disable, e.g. 192.168.10.0/24')
+				'placeholder': T('可留空，例如 192.168.10.0/24', 'Leave empty to disable, e.g. 192.168.10.0/24')
 			});
 			var mtuIn = E('input', {
 				'class': 'cbi-input-text',
