@@ -47,6 +47,7 @@ export function rpc_export_backup(args) {
 			expires: s != null ? client_expires(s.sec) : 0,
 			client_allowed_ips: s != null && s.sec.client_allowed_ips ? s.sec.client_allowed_ips : '0.0.0.0/0',
 			client_dns: s != null && s.sec.client_dns ? s.sec.client_dns : '',
+			client_mtu: s != null && s.sec.client_mtu ? s.sec.client_mtu : '',
 			remote_subnets: remote_subnets_of(p.sec.allowed_ips, cip, cip6),
 			disabled: p.sec.disabled == '1'
 		});
@@ -219,6 +220,9 @@ export function rpc_import_backup(args) {
 		if (!valid_allowed_list(cips))
 			cips = '0.0.0.0/0';
 		let cdns = cl.client_dns != null ? trim('' + cl.client_dns) : '';
+		let cmtu = cl.client_mtu != null ? trim('' + cl.client_mtu) : '';
+		if (length(cmtu) && (!match(cmtu, /^[0-9]+$/) || int(cmtu) < 576 || int(cmtu) > 1500))
+			fail('客户端 ' + cname + '：备份中的 MTU 无效');
 		let cexp = 0;
 		if (cl.expires != null && match('' + cl.expires, /^[0-9]+$/))
 			cexp = int(cl.expires);
@@ -281,6 +285,10 @@ export function rpc_import_backup(args) {
 		c.set(META, secret, 'client_allowed_ips', cips);
 		if (length(cdns))
 			c.set(META, secret, 'client_dns', cdns);
+		if (length(cmtu))
+			c.set(META, secret, 'client_mtu', cmtu);
+		else
+			c.set(META, secret, 'client_mtu', '');
 		if (cexp > 0)
 			c.set(META, secret, 'expires', '' + cexp);
 		if (length(cpsk))

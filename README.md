@@ -73,8 +73,9 @@ echo 'src-git wgmanager https://github.com/traceless/luci-app-wgmanager.git' >> 
 | 隧道地址 | CIDR 格式，默认 `10.8.0.1/24`；目前仅支持 `/24`（客户端地址池按 /24 计算），已有客户端时不允许修改网段 |
 | IPv6 隧道地址 | 可选，`/64` 前缀（如 `fd00:8::1/64`）；填写后客户端同时分配 `fd00:8::x/128` |
 | 客户端 DNS | 下发到客户端配置，可留空 |
+| 客户端 MTU | 可选，576–1500，写入生成的客户端配置；留空则客户端使用自身默认（1420） |
 | 公网地址 | 客户端 Endpoint 使用，可填 IPv4、IPv6 或 DDNS 域名；IPv6 自动加方括号；留空取 WAN 的 IPv4，没有则取 WAN 的 IPv6 |
-| MTU | 可选，576–1500 |
+| MTU | 可选，576–1500；默认 1420，留空即默认 |
 | NAT | 开启后客户端可经本机访问互联网（对隧道网段做 masquerade，仅作用于出非 wg 接口的流量） |
 | 允许访问路由器 | 默认关闭。关闭时 zone `input` 为 `REJECT`，客户端不能访问 LuCI/SSH 等路由器服务；把隧道地址当客户端 DNS 时需开启 |
 | 客户端隔离 | 默认关闭。开启后生成 `wgmanager_isolate_<实例>` 链阻断客户端互访（含彼此声明的对端网段），已建立的连接保留 |
@@ -184,10 +185,10 @@ config client 'c_xxxxxxxx'
 | `status` | `iface` | 服务器运行状态 + 客户端列表（握手、流量、对端网段） |
 | `get_config` | `iface` | 读取服务器设置 |
 | `save_server` | `data`（含 `iface`） | 保存服务器设置并应用 |
-| `add_client` | `iface`、`name`、`allowed_ips`、`dns`、`expires`、`remote_subnets`（后四项可选） | 新建客户端，返回配置文本 |
+| `add_client` | `iface`、`name`、`allowed_ips`、`dns`、`expires`、`remote_subnets`、`mtu`（后五项可选） | 新建客户端，返回配置文本 |
 | `del_client` | `iface`、`pubkey` | 删除客户端 |
 | `toggle_client` | `iface`、`pubkey`、`disabled` | 启用/禁用客户端 |
-| `update_client` | `iface`、`pubkey`、`name`、`allowed_ips`、`dns`、`expires`、`remote_subnets` | 编辑客户端名称/分流/DNS/到期时间/客户端侧子网 |
+| `update_client` | `iface`、`pubkey`、`name`、`allowed_ips`、`dns`、`expires`、`remote_subnets`、`mtu` | 编辑客户端名称/分流/DNS/到期时间/MTU/客户端侧子网 |
 | `import_client` | `iface`、`config`、`name`、`remote_subnets`（可选） | 从 `.conf` 文本导入客户端 |
 | `export_client` | `iface`、`pubkey` | 返回客户端 `.conf` 文本 |
 | `export_backup` | `iface` | 导出该实例服务器与全部客户端配置（含私钥） |

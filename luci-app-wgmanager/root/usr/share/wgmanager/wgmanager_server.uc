@@ -69,6 +69,7 @@ export function rpc_status(args) {
 			expired: exp > 0 && exp <= now,
 			client_allowed_ips: sc != null && sc.sec.client_allowed_ips ? sc.sec.client_allowed_ips : '0.0.0.0/0',
 			client_dns: sc != null && sc.sec.client_dns ? sc.sec.client_dns : '',
+			client_mtu: sc != null && sc.sec.client_mtu ? sc.sec.client_mtu : '',
 			remote_subnets: remote_subnets_of(p.sec.allowed_ips, leased, leased6)
 		});
 	}
